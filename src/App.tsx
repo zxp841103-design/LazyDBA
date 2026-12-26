@@ -104,7 +104,8 @@ import {
   tableBaseName,
   type ConnDiagState,
 } from "./utils/sqlSafety";
-import { detectInitialLocale, t, type Locale } from "./i18n";
+import { t } from "./i18n";
+import { useLocale } from "./i18n/context";
 
 // ─── 类型 ─────────────────────────────────────────────────────────────────
 
@@ -188,10 +189,12 @@ function blankSsh(): SshConfig {
   };
 }
 
-function envTag(): string {
+function envTag(isEn: boolean): string {
   return typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !== "undefined"
     ? ""
-    : "纯浏览器(仅演示 UI)";
+    : isEn
+      ? "Browser Preview (UI Only)"
+      : "纯浏览器(仅演示 UI)";
 }
 
 // ─── 主组件 ───────────────────────────────────────────────────────────────
@@ -200,14 +203,7 @@ export default function App() {
   // 视图
   const [view, setView] = useState<View>("connections");
   const [memTap, setMemTap] = useState("");
-  const [locale, setLocale] = useState<Locale>(() => detectInitialLocale());
-  const toggleLocale = () => {
-    setLocale((prev) => {
-      const next: Locale = prev === "zh" ? "en" : "zh";
-      localStorage.setItem("dbc-locale", next);
-      return next;
-    });
-  };
+  const { locale, isEn, toggleLocale, tr } = useLocale();
 
   // 连接管理
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
@@ -510,9 +506,13 @@ export default function App() {
   // ─── useEffect ───────────────────────────────────────────────────────────
 
   useEffect(() => {
-    setMemTap(envTag());
+    setMemTap(envTag(isEn));
     void loadConnections();
   }, []);
+
+  useEffect(() => {
+    setMemTap(envTag(isEn));
+  }, [isEn]);
 
   // 订阅后台定时同步任务状态推送，自动刷新任务列表与历史记录
   useEffect(() => {
@@ -526,7 +526,10 @@ export default function App() {
           backend.syncHistoryList(50).then(setSyncHistory).catch(() => {});
           setNotice({
             kind: ev.status === "error" ? "error" : "info",
-            text: `定时同步「${ev.scheduleName}」${ev.status === "error" ? "失败" : "完成"}：${ev.message}`,
+            text: tr(
+              `定时同步「${ev.scheduleName}」${ev.status === "error" ? "失败" : "完成"}：${ev.message}`,
+              `Scheduled sync "${ev.scheduleName}" ${ev.status === "error" ? "failed" : "completed"}: ${ev.message}`,
+            ),
           });
         }
       })
@@ -659,9 +662,9 @@ export default function App() {
     try {
       const created = await backend.connDuplicate(cfg.id);
       await loadConnections();
-      setNotice({ kind: "info", text: `已复制连接「${created.name}」` });
+      setNotice({ kind: "info", text: tr(`已复制连接「${created.name}」`, `Duplicated connection "${created.name}"`) });
     } catch (e) {
-      setNotice({ kind: "error", text: `复制连接失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`复制连接失败: ${cleanErr(e)}`, `Failed to duplicate connection: ${cleanErr(e)}`) });
     } finally {
       setBusy(false);
     }
@@ -674,8 +677,8 @@ export default function App() {
         multiple: false,
         filters:
           kind === "duckdb"
-            ? [{ name: "DuckDB 数据库", extensions: ["duckdb", "ddb", "db"] }]
-            : [{ name: "SQLite 数据库", extensions: ["db", "sqlite", "sqlite3", "db3"] }],
+            ? [{ name: tr("DuckDB 数据库", "DuckDB Database"), extensions: ["duckdb", "ddb", "db"] }]
+            : [{ name: tr("SQLite 数据库", "SQLite Database"), extensions: ["db", "sqlite", "sqlite3", "db3"] }],
       });
       if (typeof selected === "string" && selected) {
         updateForm("database", selected);
@@ -740,7 +743,7 @@ export default function App() {
             : tab,
         ),
       );
-      setNotice({ kind: "info", text: "连接已保存" });
+      setNotice({ kind: "info", text: tr("连接已保存", "Connection saved") });
       setForm(null);
       await loadConnections();
     } catch (e) {
@@ -767,12 +770,14 @@ export default function App() {
         setConnDiag(null);
         setNotice({
           kind: "info",
-          text: `${targetName} 连接成功${r.viaSsh ? "（经 SSH 隧道）" : ""}，耗时 ${r.durationMs} ms`,
+          text: isEn
+            ? `${targetName} connected${r.viaSsh ? " (via SSH tunnel)" : ""} in ${r.durationMs} ms`
+            : `${targetName} 连接成功${r.viaSsh ? "（经 SSH 隧道）" : ""}，耗时 ${r.durationMs} ms`,
         });
       } else {
         const stage = r.errorStage || "database";
-        const category = r.errorCategory || diagStageBadge(stage).label;
-        const summary = r.error || "连接失败，请查看底层原始错误信息";
+        const category = r.errorCategory || diagStageBadge(stage, locale).label;
+        const summary = r.error || tr("连接失败，请查看底层原始错误信息", "Connection failed. See raw error details below.");
         setConnDiag({
           targetName,
           stage,
@@ -792,7 +797,7 @@ export default function App() {
       setConnDiag({
         targetName,
         stage: "database",
-        category: "连接测试异常",
+        category: tr("连接测试异常", "Connection Test Error"),
         summary: msg,
         suggestions: [],
         rawError: String(e),
@@ -815,11 +820,14 @@ export default function App() {
       const r = await backend.sshTest(cfg);
       if (r.ok) {
         setConnDiag(null);
-        setNotice({ kind: "info", text: `SSH 连接成功，耗时 ${r.durationMs} ms` });
+        setNotice({
+          kind: "info",
+          text: tr(`SSH 连接成功，耗时 ${r.durationMs} ms`, `SSH connected in ${r.durationMs} ms`),
+        });
       } else {
         const stage = r.errorStage || "ssh_net";
-        const category = r.errorCategory || diagStageBadge(stage).label;
-        const summary = r.error || "SSH 连接失败";
+        const category = r.errorCategory || diagStageBadge(stage, locale).label;
+        const summary = r.error || tr("SSH 连接失败", "SSH connection failed");
         setConnDiag({
           targetName,
           stage,
@@ -836,7 +844,7 @@ export default function App() {
       setConnDiag({
         targetName,
         stage: "ssh_net",
-        category: "SSH 测试异常",
+        category: tr("SSH 测试异常", "SSH Test Error"),
         summary: msg,
         suggestions: [],
         rawError: String(e),
@@ -851,7 +859,10 @@ export default function App() {
   async function handleDelete(cfg: ConnectionConfig) {
     if (
       !window.confirm(
-        `确认删除连接「${cfg.name || "未命名"}」？`,
+        tr(
+          `确认删除连接「${cfg.name || "未命名"}」？`,
+          `Delete connection "${cfg.name || "Untitled"}"?`,
+        ),
       )
     )
       return;
@@ -859,7 +870,7 @@ export default function App() {
     setNotice(null);
     try {
       await backend.connDelete(cfg.id);
-      setNotice({ kind: "info", text: "连接已删除" });
+      setNotice({ kind: "info", text: tr("连接已删除", "Connection deleted") });
       if (form?.id === cfg.id) setForm(null);
       await loadConnections();
     } catch (e) {
@@ -885,7 +896,7 @@ export default function App() {
       URL.revokeObjectURL(url);
       setNotice({
         kind: "info",
-        text: `已导出 ${data.connections.length} 条连接`,
+        text: tr(`已导出 ${data.connections.length} 条连接`, `Exported ${data.connections.length} connections`),
       });
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
@@ -900,7 +911,7 @@ export default function App() {
     try {
       const text = await file.text();
       const count = await backend.connImportJson(text);
-      setNotice({ kind: "info", text: `已导入 ${count} 条连接` });
+      setNotice({ kind: "info", text: tr(`已导入 ${count} 条连接`, `Imported ${count} connections`) });
       await loadConnections();
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
@@ -928,10 +939,10 @@ export default function App() {
         await backend.connUpsert(cfg);
         saved++;
       }
-      setNotice({ kind: "info", text: `从 Navicat 导入了 ${saved} 条连接` });
+      setNotice({ kind: "info", text: tr(`从 Navicat 导入了 ${saved} 条连接`, `Imported ${saved} connections from Navicat`) });
       await loadConnections();
     } catch (err) {
-      setNotice({ kind: "error", text: `导入失败: ${err}` });
+      setNotice({ kind: "error", text: tr(`导入失败: ${err}`, `Import failed: ${err}`) });
     } finally {
       setBusy(false);
     }
@@ -941,7 +952,7 @@ export default function App() {
 
   function syncConnName(id: string): string {
     const c = connections.find((x) => x.id === id);
-    return c ? c.name || c.kind || id : "未选择";
+    return c ? c.name || c.kind || id : tr("未选择", "Unselected");
   }
 
   function syncTargetCfg(targetId: string, database?: string): ConnectionConfig | null {
@@ -979,7 +990,7 @@ export default function App() {
       }
     } catch (e) {
       if (reqId !== syncTargetDbReqRef.current) return;
-      setNotice({ kind: "error", text: `加载目标数据库失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`加载目标数据库失败: ${e}`, `Failed to load target databases: ${e}`) });
     } finally {
       if (reqId === syncTargetDbReqRef.current) {
         setSyncTargetDbLoading(false);
@@ -997,7 +1008,7 @@ export default function App() {
       const tables = await backend.dbSchemaTables(cfg);
       setSyncTargetTables(tables.filter(isSyncTable));
     } catch (e) {
-      setNotice({ kind: "error", text: `加载目标表失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`加载目标表失败: ${e}`, `Failed to load target tables: ${e}`) });
     }
   }
 
@@ -1056,7 +1067,7 @@ export default function App() {
       setSyncConfigs(configs);
       setSyncSchedules(schedules);
     } catch (e) {
-      setNotice({ kind: "error", text: `读取同步配置失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`读取同步配置失败: ${e}`, `Failed to load sync configs: ${e}`) });
     }
   }
 
@@ -1095,11 +1106,11 @@ export default function App() {
     setSyncTablesLoading(true);
     try {
       const cfg = connections.find((c) => c.id === sourceId);
-      if (!cfg) throw new Error("找不到源连接");
+      if (!cfg) throw new Error(tr("找不到源连接", "Source connection not found"));
       const tables = await backend.dbSchemaTables(cfg);
       setSyncSourceTables(tables.filter(isSyncTable));
     } catch (e) {
-      setNotice({ kind: "error", text: `加载源表失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`加载源表失败: ${e}`, `Failed to load source tables: ${e}`) });
     } finally {
       setSyncTablesLoading(false);
     }
@@ -1153,43 +1164,43 @@ export default function App() {
   async function handleSaveSync() {
     if (!syncForm) return;
     if (!syncForm.name.trim()) {
-      setNotice({ kind: "error", text: "请填写配置名称" });
+      setNotice({ kind: "error", text: tr("请填写配置名称", "Please enter a sync configuration name") });
       return;
     }
     if (!syncForm.sourceId || !syncForm.targetId) {
-      setNotice({ kind: "error", text: "请选择源连接和目标连接" });
+      setNotice({ kind: "error", text: tr("请选择源连接和目标连接", "Please select source and target connections") });
       return;
     }
     if (syncForm.tables.length === 0) {
-      setNotice({ kind: "error", text: "请至少选择一张需要同步的表" });
+      setNotice({ kind: "error", text: tr("请至少选择一张需要同步的表", "Please select at least one table to sync") });
       return;
     }
     setBusy(true);
     setNotice(null);
     try {
       await backend.syncUpsert(syncForm);
-      setNotice({ kind: "info", text: "同步配置已保存" });
+      setNotice({ kind: "info", text: tr("同步配置已保存", "Sync configuration saved") });
       setSyncForm(null);
       setSyncReport(null);
       await loadSyncConfigs();
     } catch (e) {
-      setNotice({ kind: "error", text: `保存失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`保存失败: ${e}`, `Save failed: ${e}`) });
     } finally {
       setBusy(false);
     }
   }
 
   async function handleDeleteSync(cfg: SyncConfig) {
-    if (!window.confirm(`确认删除同步配置「${cfg.name || "未命名"}」？`)) return;
+    if (!window.confirm(tr(`确认删除同步配置「${cfg.name || "未命名"}」？`, `Delete sync config "${cfg.name || "Untitled"}"?`))) return;
     setBusy(true);
     setNotice(null);
     try {
       await backend.syncDelete(cfg.id);
-      setNotice({ kind: "info", text: "同步配置已删除" });
+      setNotice({ kind: "info", text: tr("同步配置已删除", "Sync configuration deleted") });
       if (syncForm?.id === cfg.id) setSyncForm(null);
       await loadSyncConfigs();
     } catch (e) {
-      setNotice({ kind: "error", text: `删除失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`删除失败: ${e}`, `Delete failed: ${e}`) });
     } finally {
       setBusy(false);
     }
@@ -1211,15 +1222,15 @@ export default function App() {
       const copy: SyncConfig = {
         ...cfg,
         id: crypto.randomUUID(),
-        name: `${cfg.name || "未命名"} (副本)`,
+        name: `${cfg.name || tr("未命名", "Untitled")} (${tr("副本", "Copy")})`,
         tables: [...cfg.tables],
         updatedAt: "",
       };
       await backend.syncUpsert(copy);
       await loadSyncConfigs();
-      setNotice({ kind: "info", text: `已复制同步配置「${copy.name}」` });
+      setNotice({ kind: "info", text: tr(`已复制同步配置「${copy.name}」`, `Duplicated sync config "${copy.name}"`) });
     } catch (e) {
-      setNotice({ kind: "error", text: `复制同步配置失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`复制同步配置失败: ${cleanErr(e)}`, `Failed to duplicate sync config: ${cleanErr(e)}`) });
     } finally {
       setBusy(false);
     }
@@ -1302,7 +1313,7 @@ export default function App() {
           switch (p.phase) {
             case "preflight":
               next.currentTable = p.table ?? null;
-              line = { kind: "table", text: `校验 (${p.tableIndex + 1}/${p.totalTables}) ${p.table ?? ""} — ${p.message ?? ""}` };
+              line = { kind: "table", text: `${tr("校验", "Verify")} (${p.tableIndex + 1}/${p.totalTables}) ${p.table ?? ""} — ${p.message ?? ""}` };
               break;
             case "start":
               next.totalTables = p.totalTables;
@@ -1329,7 +1340,7 @@ export default function App() {
               line = p.skipped
                 ? {
                     kind: "skip",
-                    text: `↷ ${p.table ?? ""} — 无变化，跳过`,
+                    text: `↷ ${p.table ?? ""} — ${tr("无变化，跳过", "No changes, skipped")}`,
                   }
                 : {
                     kind: p.ok ? "ok" : "err",
@@ -1353,12 +1364,16 @@ export default function App() {
       backend.syncHistoryList(50).then(setSyncHistory).catch(() => {});
       setNotice({
         kind: report.failedTables === 0 && !report.cancelled ? "info" : "error",
-        text: `${report.cancelled ? "同步已停止" : "同步完成"}：成功 ${report.successTables} 张表${
-          report.skippedTables > 0 ? `（其中跳过 ${report.skippedTables}）` : ""
-        }，失败 ${report.failedTables} 张表，未执行 ${report.notRunTables} 张表`,
+        text: isEn
+          ? `${report.cancelled ? "Sync stopped" : "Sync completed"}: ${report.successTables} succeeded${
+              report.skippedTables > 0 ? ` (${report.skippedTables} skipped)` : ""
+            }, ${report.failedTables} failed, ${report.notRunTables} not run`
+          : `${report.cancelled ? "同步已停止" : "同步完成"}：成功 ${report.successTables} 张表${
+              report.skippedTables > 0 ? `（其中跳过 ${report.skippedTables}）` : ""
+            }，失败 ${report.failedTables} 张表，未执行 ${report.notRunTables} 张表`,
       });
     } catch (e) {
-      setNotice({ kind: "error", text: `同步失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`同步失败: ${e}`, `Sync failed: ${e}`) });
     } finally {
       unlisten?.();
       setBusy(false);
@@ -1469,7 +1484,7 @@ export default function App() {
     if (existing) return;
     const relational = hasMultipleDatabases(cfg.kind);
     const initialQuery = makeQuerySubTab(
-      "查询 1",
+      tr("查询 1", "Query 1"),
       cfg.kind === "sqlite" || cfg.kind === "duckdb"
         ? "SELECT 1;"
         : cfg.kind === "mongodb"
@@ -1498,7 +1513,7 @@ export default function App() {
       prev.map((t) => {
         if (t.id !== tabId) return t;
         const nextIdx = t.queries.length + 1;
-        const q = makeQuerySubTab(title || `查询 ${nextIdx}`, initialSql, savedId);
+        const q = makeQuerySubTab(title || tr(`查询 ${nextIdx}`, `Query ${nextIdx}`), initialSql, savedId);
         return {
           ...t,
           queries: [...t.queries, q],
@@ -1571,20 +1586,20 @@ export default function App() {
         }),
       );
       setSaveQueryDialog(null);
-      setNotice({ kind: "info", text: `查询「${saved.name}」已保存` });
+      setNotice({ kind: "info", text: tr(`查询「${saved.name}」已保存`, `Saved query "${saved.name}"`) });
     } catch (e) {
-      setNotice({ kind: "error", text: `保存查询失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`保存查询失败: ${cleanErr(e)}`, `Failed to save query: ${cleanErr(e)}`) });
     }
   }
 
   async function handleDeleteSavedQuery(q: SavedQuery) {
-    if (!window.confirm(`确认删除已保存的查询「${q.name}」？`)) return;
+    if (!window.confirm(tr(`确认删除已保存的查询「${q.name}」？`, `Delete saved query "${q.name}"?`))) return;
     try {
       await backend.savedQueryDelete(q.id);
       setSavedQueries((prev) => prev.filter((item) => item.id !== q.id));
-      setNotice({ kind: "info", text: `已删除查询「${q.name}」` });
+      setNotice({ kind: "info", text: tr(`已删除查询「${q.name}」`, `Deleted query "${q.name}"`) });
     } catch (e) {
-      setNotice({ kind: "error", text: `删除失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`删除失败: ${cleanErr(e)}`, `Delete failed: ${cleanErr(e)}`) });
     }
   }
 
@@ -1599,20 +1614,24 @@ export default function App() {
     let newName: string | undefined;
     if (action === "rename") {
       const base = tableBaseName(tableName);
-      const entered = window.prompt(`将表「${base}」重命名为：`, base);
+      const entered = window.prompt(tr(`将表「${base}」重命名为：`, `Rename table "${base}" to:`), base);
       if (!entered || !entered.trim() || entered.trim() === base) return;
       newName = entered.trim();
     } else if (action === "truncate") {
       const ok = window.confirm(
-        `${tab.cfg.env === "prod" ? "⚠ 生产环境 (PROD)！\n" : ""}确认清空表「${tableName}」的所有数据？此操作不可逆！`,
+        isEn
+          ? `${tab.cfg.env === "prod" ? "⚠ Production (PROD)!\n" : ""}Truncate all rows in "${tableName}"? This cannot be undone!`
+          : `${tab.cfg.env === "prod" ? "⚠ 生产环境 (PROD)！\n" : ""}确认清空表「${tableName}」的所有数据？此操作不可逆！`,
       );
       if (!ok) return;
     } else if (action === "drop") {
       const entered = window.prompt(
-        `${tab.cfg.env === "prod" ? "⚠ 生产环境 (PROD)！\n" : ""}删除表「${tableName}」将永久丢失结构与数据。\n请输入表名「${tableBaseName(tableName)}」以确认删除：`,
+        isEn
+          ? `${tab.cfg.env === "prod" ? "⚠ Production (PROD)!\n" : ""}Dropping "${tableName}" permanently deletes its schema and data.\nType "${tableBaseName(tableName)}" to confirm:`
+          : `${tab.cfg.env === "prod" ? "⚠ 生产环境 (PROD)！\n" : ""}删除表「${tableName}」将永久丢失结构与数据。\n请输入表名「${tableBaseName(tableName)}」以确认删除：`,
       );
       if (entered !== tableBaseName(tableName)) {
-        if (entered !== null) setNotice({ kind: "error", text: "输入的表名不匹配，已取消删除" });
+        if (entered !== null) setNotice({ kind: "error", text: tr("输入的表名不匹配，已取消删除", "Table name did not match; drop cancelled") });
         return;
       }
     }
@@ -1621,22 +1640,25 @@ export default function App() {
     const t0 = Date.now();
     try {
       const executedSql = await backend.dbTableMaintenance(tab.cfg, action, tableName, newName);
-      logSql(tab.cfg, executedSql, true, Date.now() - t0);
+      logSql(tab.cfg, executedSql, true, Date.now() - t0, undefined, undefined, "maintenance");
       if (action === "truncate") {
-        setNotice({ kind: "info", text: `已清空表「${tableName}」` });
+        setNotice({ kind: "info", text: tr(`已清空表「${tableName}」`, `Truncated table "${tableName}"`) });
         if (tab.activeTable === tableName) {
           await loadPageInTab(tabId, tableName, 1);
         }
       } else {
         setNotice({
           kind: "info",
-          text: action === "drop" ? `已删除表「${tableName}」` : `已重命名为「${newName}」`,
+          text:
+            action === "drop"
+              ? tr(`已删除表「${tableName}」`, `Dropped table "${tableName}"`)
+              : tr(`已重命名为「${newName}」`, `Renamed table to "${newName}"`),
         });
         await loadWorkspaceTables(tabId, tab.cfg);
       }
     } catch (e) {
-      logSql(tab.cfg, `-- ${action} ${tableName}`, false, Date.now() - t0, undefined, String(e));
-      setNotice({ kind: "error", text: `操作失败: ${cleanErr(e)}` });
+      logSql(tab.cfg, `-- ${action} ${tableName}`, false, Date.now() - t0, undefined, String(e), "maintenance");
+      setNotice({ kind: "error", text: tr(`操作失败: ${cleanErr(e)}`, `Operation failed: ${cleanErr(e)}`) });
     } finally {
       setBusy(false);
     }
@@ -1656,11 +1678,11 @@ export default function App() {
       );
       logSql(activeTab.catalogCfg, sql, true, Date.now() - t0, undefined, undefined, "ddl");
       setCreateDbDialog(null);
-      setNotice({ kind: "info", text: `数据库「${name}」创建成功` });
+      setNotice({ kind: "info", text: tr(`数据库「${name}」创建成功`, `Created database "${name}"`) });
       await loadWorkspaceDatabases(activeTab.id, activeTab.catalogCfg, name);
     } catch (e) {
       logSql(activeTab.catalogCfg, `CREATE DATABASE ${name}`, false, Date.now() - t0, undefined, String(e), "ddl");
-      setNotice({ kind: "error", text: `创建数据库失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`创建数据库失败: ${cleanErr(e)}`, `Failed to create database: ${cleanErr(e)}`) });
     } finally {
       setBusy(false);
     }
@@ -1720,7 +1742,7 @@ export default function App() {
       ok = true;
       rc = rows.fetchedRows;
     } catch (e) {
-      setNotice({ kind: "error", text: `加载表详情失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`加载表详情失败: ${cleanErr(e)}`, `Failed to load table details: ${cleanErr(e)}`) });
     } finally {
       logSql(tab.cfg, `SELECT * FROM "${tableName}" LIMIT ${pageSize} OFFSET 0`, ok, Date.now() - t0, rc);
       setBusy(false);
@@ -1783,7 +1805,7 @@ export default function App() {
         ),
       );
     } catch (e) {
-      setNotice({ kind: "error", text: `加载第 ${page} 页失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`加载第 ${page} 页失败: ${cleanErr(e)}`, `Failed to load page ${page}: ${cleanErr(e)}`) });
     } finally {
       const wherePart = whereClause.trim() ? ` WHERE ${whereClause.trim()}` : "";
       const orderPart = orderBy.trim() ? ` ORDER BY ${orderBy.trim()} ${orderDir}` : "";
@@ -1804,9 +1826,13 @@ export default function App() {
     const sqlText = (overrideSql ?? tab?.sql ?? "").trim();
     if (!tab || !sqlText || busy || activeQueryId || tab.databaseLoading || tab.tablesLoading || (hasMultipleDatabases(tab.cfg.kind) && !tab.cfg.database)) return;
 
-    const risk = detectHighRiskSql(sqlText, tab.cfg.kind, tab.cfg.env);
+    const risk = detectHighRiskSql(sqlText, tab.cfg.kind, tab.cfg.env, locale);
     if (risk) {
-      const ok = window.confirm(`${risk}。\n\n目标连接：${tab.cfg.name || tab.cfg.kind}${tab.cfg.database ? ` / ${tab.cfg.database}` : ""}\n\n确认继续执行吗？`);
+      const ok = window.confirm(
+        isEn
+          ? `${risk}.\n\nTarget: ${tab.cfg.name || tab.cfg.kind}${tab.cfg.database ? ` / ${tab.cfg.database}` : ""}\n\nProceed anyway?`
+          : `${risk}。\n\n目标连接：${tab.cfg.name || tab.cfg.kind}${tab.cfg.database ? ` / ${tab.cfg.database}` : ""}\n\n确认继续执行吗？`,
+      );
       if (!ok) return;
     }
 
@@ -1829,7 +1855,7 @@ export default function App() {
       setActiveWorkbenchTab("sql");
       logSql(tab.cfg, sqlText, true, Date.now() - t0, r.rowCount);
     } catch (e) {
-      setNotice({ kind: "error", text: `执行失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`执行失败: ${cleanErr(e)}`, `Execution failed: ${cleanErr(e)}`) });
       logSql(tab.cfg, sqlText, false, Date.now() - t0, undefined, String(e));
     } finally {
       setActiveQueryId(null);
@@ -1856,15 +1882,15 @@ export default function App() {
       const { save } = await import("@tauri-apps/plugin-dialog");
       const path = await save({
         defaultPath: `${tableName}.csv`,
-        filters: [{ name: "CSV 文件", extensions: ["csv"] }],
+        filters: [{ name: tr("CSV 文件", "CSV File"), extensions: ["csv"] }],
       });
       if (path) {
         const count = await backend.dbExportCsv(tab.cfg, tableName, path);
-        setNotice({ kind: "info", text: `已导出 ${count.toLocaleString()} 行到 CSV` });
+        setNotice({ kind: "info", text: tr(`已导出 ${count.toLocaleString()} 行到 CSV`, `Exported ${count.toLocaleString()} rows to CSV`) });
         logSql(tab.cfg, `SELECT * FROM "${tableName}" (CSV 导出)`, true, Date.now() - t0, count, undefined, "export");
       }
     } catch (e) {
-      setNotice({ kind: "error", text: `导出失败: ${e}` });
+      setNotice({ kind: "error", text: tr(`导出失败: ${e}`, `Export failed: ${e}`) });
       logSql(tab.cfg, `SELECT * FROM "${tableName}" (CSV 导出)`, false, Date.now() - t0, undefined, String(e), "export");
     }
   }
@@ -1873,7 +1899,12 @@ export default function App() {
     const tab = openTabs.find((t) => t.id === tabId);
     if (!tab || tab.cfg.readOnly) return;
     if (tab.cfg.env === "prod") {
-      const ok = window.confirm(`当前为生产环境（PROD），确定将 CSV 文件导入到表「${tableName}」吗？`);
+      const ok = window.confirm(
+        tr(
+          `当前为生产环境（PROD），确定将 CSV 文件导入到表「${tableName}」吗？`,
+          `Production (PROD): import CSV data into table "${tableName}"?`,
+        ),
+      );
       if (!ok) return;
     }
     const t0 = Date.now();
@@ -1881,19 +1912,21 @@ export default function App() {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({
         multiple: false,
-        filters: [{ name: "CSV 文件", extensions: ["csv"] }],
+        filters: [{ name: tr("CSV 文件", "CSV File"), extensions: ["csv"] }],
       });
       if (!selected || typeof selected !== "string") return;
       setBusy(true);
       const res = await backend.dbImportCsv(tab.cfg, tableName, selected);
       setNotice({
         kind: "info",
-        text: `CSV 导入完成：写入 ${res.rows.toLocaleString()} 行（${res.statements} 批，耗时 ${res.durationMs} ms）`,
+        text: isEn
+          ? `CSV import done: ${res.rows.toLocaleString()} rows (${res.statements} batches, ${res.durationMs} ms)`
+          : `CSV 导入完成：写入 ${res.rows.toLocaleString()} 行（${res.statements} 批，耗时 ${res.durationMs} ms）`,
       });
       logSql(tab.cfg, `-- CSV 导入到 "${tableName}" (${selected})`, true, Date.now() - t0, res.rows, undefined, "import");
       await loadPageInTab(tabId, tableName, 1);
     } catch (e) {
-      setNotice({ kind: "error", text: `CSV 导入失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`CSV 导入失败: ${cleanErr(e)}`, `CSV import failed: ${cleanErr(e)}`) });
       logSql(tab.cfg, `-- CSV 导入到 "${tableName}"`, false, Date.now() - t0, undefined, String(e), "import");
     } finally {
       setBusy(false);
@@ -1908,11 +1941,12 @@ export default function App() {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({
         multiple: false,
-        filters: [{ name: "SQL 脚本", extensions: ["sql"] }],
+        filters: [{ name: tr("SQL 脚本", "SQL Script"), extensions: ["sql"] }],
       });
       if (!selected || typeof selected !== "string") return;
-      const warn =
-        tab.cfg.env === "prod"
+      const warn = isEn
+        ? `${tab.cfg.env === "prod" ? "⚠ Production (PROD)! " : ""}Execute SQL script on "${tab.cfg.name} / ${tab.cfg.database || tab.cfg.kind}"?\n${selected}`
+        : tab.cfg.env === "prod"
           ? `⚠ 当前为生产环境（PROD）！确定在「${tab.cfg.name} / ${tab.cfg.database || tab.cfg.kind}」中执行 SQL 文件：\n${selected}？`
           : `确定在「${tab.cfg.name} / ${tab.cfg.database || tab.cfg.kind}」中执行 SQL 文件：\n${selected}？`;
       if (!window.confirm(warn)) return;
@@ -1920,12 +1954,14 @@ export default function App() {
       const res = await backend.dbImportSqlFile(tab.cfg, selected);
       setNotice({
         kind: "info",
-        text: `SQL 脚本执行完成：共 ${res.statements} 条语句，耗时 ${res.durationMs} ms`,
+        text: isEn
+          ? `SQL script finished: ${res.statements} statements (${res.durationMs} ms)`
+          : `SQL 脚本执行完成：共 ${res.statements} 条语句，耗时 ${res.durationMs} ms`,
       });
       logSql(tab.cfg, `-- 执行 SQL 脚本 (${selected})`, true, Date.now() - t0, res.rows, undefined, "import");
       await loadTableListInTab(tabId);
     } catch (e) {
-      setNotice({ kind: "error", text: `SQL 脚本执行失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`SQL 脚本执行失败: ${cleanErr(e)}`, `SQL script failed: ${cleanErr(e)}`) });
       logSql(tab.cfg, `-- 执行 SQL 脚本`, false, Date.now() - t0, undefined, String(e), "import");
     } finally {
       setBusy(false);
@@ -1940,7 +1976,7 @@ export default function App() {
     if (!baseCfg) return;
     if (!sqlExportTarget.cfg && activeTab && (activeTab.databaseLoading || activeTab.tablesLoading)) return;
     if (hasMultipleDatabases(baseCfg.kind) && !baseCfg.database?.trim()) {
-      setNotice({ kind: "error", text: "请先选择或配置需要导出的数据库名称" });
+      setNotice({ kind: "error", text: tr("请先选择或配置需要导出的数据库名称", "Please select or configure a database to export") });
       return;
     }
     const t0 = Date.now();
@@ -1961,13 +1997,15 @@ export default function App() {
         const r = await backend.dbExportSql(exportCfg, scope, sqlExportOpts, path);
         setNotice({
           kind: "info",
-          text: `SQL 导出完成：${r.tables} 张表 / ${r.rows.toLocaleString()} 行 → ${path}`,
+          text: isEn
+            ? `SQL export complete: ${r.tables} tables / ${r.rows.toLocaleString()} rows → ${path}`
+            : `SQL 导出完成：${r.tables} 张表 / ${r.rows.toLocaleString()} 行 → ${path}`,
         });
         logSql(exportCfg, `-- SQL 导出（${scope ? `单表 ${scope}` : "全库全量"}）`, true, Date.now() - t0, r.rows, undefined, "export");
       }
       setSqlExportTarget(null);
     } catch (e) {
-      setNotice({ kind: "error", text: `SQL 导出失败: ${cleanErr(e)}` });
+      setNotice({ kind: "error", text: tr(`SQL 导出失败: ${cleanErr(e)}`, `SQL export failed: ${cleanErr(e)}`) });
       logSql(baseCfg, `-- SQL 导出（${scope ? `单表 ${scope}` : "全库全量"}）`, false, Date.now() - t0, undefined, String(e), "export");
     } finally {
       setSqlExporting(false);
@@ -2089,12 +2127,12 @@ export default function App() {
   async function saveGroupSelection() {
     if (!groupDialog || groupSaving) return;
     const name = groupDialog.name.trim();
-    if (!name || ["__ungrouped__", "未分组"].includes(name)) {
-      setGroupError("请输入有效的分组名称，不能使用「未分组」。");
+    if (!name || ["__ungrouped__", "未分组", "Ungrouped"].includes(name)) {
+      setGroupError(tr("请输入有效的分组名称，不能使用「未分组」。", 'Please enter a valid group name (cannot use "Ungrouped").'));
       return;
     }
     if (!groupDialog.existing && allGroups().includes(name)) {
-      setGroupError("该分组已存在，请使用该组的「添加连接」入口。");
+      setGroupError(tr("该分组已存在，请使用该组的「添加连接」入口。", 'This group already exists. Use "Add Connections" on that group.'));
       return;
     }
     setGroupSaving(true);
@@ -2103,7 +2141,13 @@ export default function App() {
       await backend.groupSave(name, [...groupSelection]);
       await loadConnections();
       setCollapsedGroups((prev) => { const expanded = new Set(prev); expanded.delete(name); return expanded; });
-      setNotice({ kind: "info", text: `分组「${name}」已保存，添加 ${groupSelection.size} 个连接` });
+      setNotice({
+        kind: "info",
+        text: tr(
+          `分组「${name}」已保存，添加 ${groupSelection.size} 个连接`,
+          `Group "${name}" saved with ${groupSelection.size} connections`,
+        ),
+      });
       setGroupDialog(null);
     } catch (error) {
       setGroupError(cleanErr(error));
@@ -2121,17 +2165,25 @@ export default function App() {
       setRenameGroupValue("");
       await loadConnections();
     } catch (error) {
-      setNotice({ kind: "error", text: `重命名分组失败: ${cleanErr(error)}` });
+      setNotice({ kind: "error", text: tr(`重命名分组失败: ${cleanErr(error)}`, `Failed to rename group: ${cleanErr(error)}`) });
     }
   }
 
   async function handleDeleteGroup(groupName: string) {
-    if (!window.confirm(`确认删除分组「${groupName}」？分组内的连接不会被删除，将变为“未分组”。`)) return;
+    if (
+      !window.confirm(
+        tr(
+          `确认删除分组「${groupName}」？分组内的连接不会被删除，将变为“未分组”。`,
+          `Delete group "${groupName}"? Connections inside will be kept as Ungrouped.`,
+        ),
+      )
+    )
+      return;
     try {
       await backend.groupDelete(groupName);
       await loadConnections();
     } catch (error) {
-      setNotice({ kind: "error", text: `删除分组失败: ${cleanErr(error)}` });
+      setNotice({ kind: "error", text: tr(`删除分组失败: ${cleanErr(error)}`, `Failed to delete group: ${cleanErr(error)}`) });
     }
   }
 
@@ -2147,7 +2199,7 @@ export default function App() {
         else await backend.connUpsert({ ...cfg, group });
         await loadConnections();
       } catch (e) {
-        setNotice({ kind: "error", text: `移动分组失败: ${e}` });
+        setNotice({ kind: "error", text: tr(`移动分组失败: ${e}`, `Failed to move to group: ${e}`) });
       }
     })();
   }
@@ -2207,7 +2259,7 @@ export default function App() {
           <button
             className="btn xs topbar-cmd-btn"
             onClick={() => setPaletteOpen(true)}
-            title="打开全局命令面板（Cmd / Ctrl + K）"
+            title={tr("打开全局命令面板（Cmd / Ctrl + K）", "Open Command Palette (Cmd / Ctrl + K)")}
           >
             <Search size={13} />
             {t(locale, "quickJump")}
@@ -2225,7 +2277,7 @@ export default function App() {
             className="icon-btn"
             onClick={() => setTheme((cur) => (cur === "dark" ? "light" : "dark"))}
             title={theme === "dark" ? t(locale, "switchToLight") : t(locale, "switchToDark")}
-            aria-label="切换主题"
+            aria-label={tr("切换主题", "Toggle theme")}
           >
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
           </button>
@@ -2252,12 +2304,12 @@ export default function App() {
 
       <div className="main">
         {/* 左侧边栏 */}
-        <aside className="sidebar" aria-label="工作区侧栏" style={{ width: sidebarWidth }}>
-          <nav className="sidebar-nav navigation-rail" aria-label="主要功能">
+        <aside className="sidebar" aria-label={tr("工作区侧栏", "Workspace sidebar")} style={{ width: sidebarWidth }}>
+          <nav className="sidebar-nav navigation-rail" aria-label={tr("主要功能", "Primary navigation")}>
             <button
               className={`sidebar-btn ${view === "connections" ? "active" : ""}`}
               onClick={() => { setView("connections"); setResourcePanel("connections"); }}
-              title="连接管理"
+              title={tr("连接管理", "Connections")}
               aria-current={view === "connections" ? "page" : undefined}
             >
               <Server size={16} />
@@ -2267,7 +2319,7 @@ export default function App() {
               className={`sidebar-btn ${view === "query" ? "active" : ""}`}
               onClick={() => { setView("query"); setResourcePanel("objects"); }}
               disabled={openTabs.length === 0}
-              title={openTabs.length === 0 ? "先打开一个连接，再浏览数据或执行查询" : "浏览数据与执行 SQL"}
+              title={openTabs.length === 0 ? tr("先打开一个连接，再浏览数据或执行查询", "Open a connection first to browse data or run queries") : tr("浏览数据与执行 SQL", "Browse data & run SQL")}
               aria-current={view === "query" ? "page" : undefined}
             >
               <SquareTerminal size={16} />
@@ -2277,7 +2329,7 @@ export default function App() {
             <button
               className={`sidebar-btn ${view === "sync" ? "active" : ""}`}
               onClick={() => setView("sync")}
-              title="跨库数据同步"
+              title={tr("跨库数据同步", "Cross-database sync")}
               aria-current={view === "sync" ? "page" : undefined}
             >
               <ArrowLeftRight size={16} />
@@ -2286,7 +2338,7 @@ export default function App() {
             <button
               className={`sidebar-btn ${view === "sqllog" ? "active" : ""}`}
               onClick={() => setView("sqllog")}
-              title="SQL 执行日志"
+              title={tr("分库审计日志", "Per-database audit logs")}
               aria-current={view === "sqllog" ? "page" : undefined}
             >
               <Clock size={16} />
@@ -2301,23 +2353,23 @@ export default function App() {
               </div>
               <button
                 className="resource-add"
-                title="新建数据库连接"
-                aria-label="新建数据库连接"
+                title={tr("新建数据库连接", "New database connection")}
+                aria-label={tr("新建数据库连接", "New database connection")}
                 onClick={() => { setView("connections"); setResourcePanel("connections"); startNewConnection(); }}
                 disabled={busy}
               ><Plus size={17} /></button>
             </div>
-            <div className="resource-switch" role="group" aria-label="资源类型">
+            <div className="resource-switch" role="group" aria-label={tr("资源类型", "Resource type")}>
               <button className={resourcePanel === "connections" ? "active" : ""} aria-pressed={resourcePanel === "connections"} onClick={() => setResourcePanel("connections")}><Server size={13} />{t(locale, "tabConnections")}<span>{connections.length}</span></button>
-              <button className={resourcePanel === "objects" ? "active" : ""} aria-pressed={resourcePanel === "objects"} onClick={() => setResourcePanel("objects")} disabled={!activeTab} title={!activeTab ? "打开连接后查看数据库对象" : "查看当前连接的对象"}><Table size={13} />{t(locale, "tabObjects")}</button>
+              <button className={resourcePanel === "objects" ? "active" : ""} aria-pressed={resourcePanel === "objects"} onClick={() => setResourcePanel("objects")} disabled={!activeTab} title={!activeTab ? tr("打开连接后查看数据库对象", "Open a connection to view objects") : tr("查看当前连接的对象", "View objects in active connection")}><Table size={13} />{t(locale, "tabObjects")}</button>
             </div>
             <div className="resource-content">
               {resourcePanel === "objects" && !activeTab && (
                 <div className="resource-empty">
                   <Database size={28} />
-                  <strong>尚未打开连接</strong>
-                  <span>选择一个连接以查看表、视图或键</span>
-                  <button className="btn" onClick={() => setResourcePanel("connections")}>选择连接</button>
+                  <strong>{tr("尚未打开连接", "No connection open")}</strong>
+                  <span>{tr("选择一个连接以查看表、视图或键", "Select a connection to inspect tables, views, or keys")}</span>
+                  <button className="btn" onClick={() => setResourcePanel("connections")}>{tr("选择连接", "Choose Connection")}</button>
                 </div>
               )}
 
@@ -2328,20 +2380,20 @@ export default function App() {
               <div className="resource-caption">
                 <span className="sidebar-section-label">
                   <Server size={13} />
-                  连接资源
+                  {tr("连接资源", "Connections")}
                 </span>
-                <button className="icon-btn" title="新建分组并批量添加连接" aria-label="新建分组" onClick={() => openGroupDialog()} disabled={busy}><FolderInput size={15} /></button>
+                <button className="icon-btn" title={tr("新建分组并批量添加连接", "New group & assign connections")} aria-label={tr("新建分组", "New group")} onClick={() => openGroupDialog()} disabled={busy}><FolderInput size={15} /></button>
               </div>
               <div className="schema-filter">
                 <Search size={12} />
                 <input
-                  aria-label="搜索连接或分组"
-                  placeholder="搜索连接或分组…"
+                  aria-label={tr("搜索连接或分组", "Search connections or groups")}
+                  placeholder={tr("搜索连接或分组…", "Search connections or groups…")}
                   value={connectionFilter}
                   onChange={(e) => setConnectionFilter(e.target.value)}
                 />
                 {connectionFilter && (
-                  <button className="icon-btn" aria-label="清空连接搜索" onClick={() => setConnectionFilter("")}>
+                  <button className="icon-btn" aria-label={tr("清空连接搜索", "Clear search")} onClick={() => setConnectionFilter("")}>
                     <X size={12} />
                   </button>
                 )}
@@ -2350,13 +2402,13 @@ export default function App() {
                 {connections.length === 0 && (
                   <div className="resource-empty">
                     <Database size={28} />
-                    <strong>添加第一个连接</strong>
-                    <span>连接数据库后，即可浏览表和执行查询</span>
-                    <button className="btn" onClick={() => { setView("connections"); startNewConnection(); }} disabled={busy}><Plus size={13} />新建连接</button>
+                    <strong>{tr("添加第一个连接", "Add your first connection")}</strong>
+                    <span>{tr("连接数据库后，即可浏览表和执行查询", "Connect to a database to browse schemas and run queries")}</span>
+                    <button className="btn" onClick={() => { setView("connections"); startNewConnection(); }} disabled={busy}><Plus size={13} />{tr("新建连接", "New Connection")}</button>
                   </div>
                 )}
                 {groupConnections().map(({ group, connections: groupConns }) => {
-                  const groupName = group === "__ungrouped__" ? "未分组" : group;
+                  const groupName = group === "__ungrouped__" ? tr("未分组", "Ungrouped") : group;
                   const keyword = connectionFilter.trim().toLowerCase();
                   const matching = groupConns.filter((cfg) =>
                     !keyword || `${groupName} ${cfg.name} ${cfg.kind} ${cfg.host} ${cfg.database}`.toLowerCase().includes(keyword),
@@ -2372,13 +2424,13 @@ export default function App() {
                       <span className="conn-mini-name" title={groupName}>{groupName}</span>
                       <span className="sidebar-count">{matching.length}</span>
                     </button>
-                    {group !== "__ungrouped__" && <button className="icon-btn" aria-label={`向分组「${group}」批量添加连接`} title="批量添加连接" onClick={() => openGroupDialog(group)}><Plus size={13} /></button>}
+                    {group !== "__ungrouped__" && <button className="icon-btn" aria-label={tr(`向分组「${group}」批量添加连接`, `Add connections to group "${group}"`)} title={tr("批量添加连接", "Add connections")} onClick={() => openGroupDialog(group)}><Plus size={13} /></button>}
                     </div>
                     {expanded && matching.map((cfg) => (
                       <div key={cfg.id} className="conn-mini-row">
                       <button
                         className={`conn-mini-item ${view === "query" && activeTabId === cfg.id ? "active" : ""}`}
-                        title={`${cfg.name || "未命名"} (${cfg.kind}) · 点击打开工作台`}
+                        title={tr(`${cfg.name || "未命名"} (${cfg.kind}) · 点击打开工作台`, `${cfg.name || "Untitled"} (${cfg.kind}) · Open in workbench`)}
                         onClick={() => { void handleOpenTab(cfg); setResourcePanel("objects"); setTableFilter(""); }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -2389,23 +2441,23 @@ export default function App() {
                         <span className={`kind-dot kind-dot-${cfg.kind}`} />
                         <span className="connection-item-text">
                           <span className="conn-mini-name">
-                            {cfg.name || "未命名"}
+                            {cfg.name || tr("未命名", "Untitled")}
                           </span>
                           <span className="connection-item-kind">
-                            {cfg.kind === "postgres" ? "PostgreSQL" : cfg.kind === "mysql" ? "MySQL" : cfg.kind === "sqlite" ? "SQLite" : "Redis"}
+                            {DB_KIND_META[cfg.kind]?.label ?? cfg.kind}
                             {cfg.env ? ` · ${envBadgeLabel(cfg.env)}` : ""}
-                            {cfg.readOnly ? " · 只读" : ""}
+                            {cfg.readOnly ? ` · ${tr("只读", "Read-only")}` : ""}
                           </span>
                         </span>
                         {cfg.env === "prod" && <span className="env-badge env-prod">PROD</span>}
                         {openTabs.some((t) => t.id === cfg.id) && (
-                          <span className="conn-mini-dot" title="已打开 Tab" />
+                          <span className="conn-mini-dot" title={tr("已打开 Tab", "Open tab")} />
                         )}
                       </button>
                       <button
                         className="icon-btn conn-mini-edit"
-                        title="编辑连接"
-                        aria-label={`编辑连接「${cfg.name || "未命名"}」`}
+                        title={tr("编辑连接", "Edit connection")}
+                        aria-label={tr(`编辑连接「${cfg.name || "未命名"}」`, `Edit connection "${cfg.name || "Untitled"}"`)}
                         disabled={busy}
                         onClick={() => handleEdit(cfg)}
                       >
@@ -2417,8 +2469,8 @@ export default function App() {
                 );
                 })}
                 {connectionFilter.trim() && !allGroups().some((name) => name.toLowerCase().includes(connectionFilter.trim().toLowerCase())) && !connections.some((cfg) =>
-                  `${(cfg.group ?? "").trim() || "未分组"} ${cfg.name} ${cfg.kind} ${cfg.host} ${cfg.database}`.toLowerCase().includes(connectionFilter.trim().toLowerCase()),
-                ) && <div className="schema-empty">没有匹配的连接或分组</div>}
+                  `${(cfg.group ?? "").trim() || tr("未分组", "Ungrouped")} ${cfg.name} ${cfg.kind} ${cfg.host} ${cfg.database}`.toLowerCase().includes(connectionFilter.trim().toLowerCase()),
+                ) && <div className="schema-empty">{tr("没有匹配的连接或分组", "No matching connections or groups")}</div>}
               </div>
             </>
           )}
@@ -2428,13 +2480,13 @@ export default function App() {
               {hasMultipleDatabases(activeKind) && (
                 <div className="workspace-database-picker">
                   <div className="database-picker-label">
-                    <label htmlFor="workspace-database">数据库</label>
+                    <label htmlFor="workspace-database">{tr("数据库", "Database")}</label>
                     <div style={{ display: "inline-flex", gap: 4 }}>
                       {!activeTab.cfg.readOnly && (isMysqlCompatible(activeKind) || activeKind === "postgres") && (
                         <button
                           className="icon-btn"
-                          title="新建数据库"
-                          aria-label="新建数据库"
+                          title={tr("新建数据库", "Create database")}
+                          aria-label={tr("新建数据库", "Create database")}
                           disabled={busy || workspaceLoading}
                           onClick={() => setCreateDbDialog({ name: "", charset: "utf8mb4" })}
                         >
@@ -2443,8 +2495,8 @@ export default function App() {
                       )}
                       <button
                         className="icon-btn"
-                        title="刷新可访问数据库列表"
-                        aria-label="刷新可访问数据库列表"
+                        title={tr("刷新可访问数据库列表", "Refresh accessible databases")}
+                        aria-label={tr("刷新可访问数据库列表", "Refresh accessible databases")}
                         disabled={busy || workspaceLoading || Object.entries(structureOperations).some(([key, operation]) => key.startsWith(`${activeTab.id}:`) && operation === "saving")}
                         onClick={() => void loadWorkspaceDatabases(activeTab.id, activeTab.catalogCfg, activeTab.cfg.database || activeTab.catalogCfg.database)}
                       ><RefreshCw size={12} /></button>
@@ -2456,15 +2508,15 @@ export default function App() {
                     disabled={busy || workspaceLoading || Object.entries(structureOperations).some(([key, operation]) => key.startsWith(`${activeTab.id}:`) && operation === "saving")}
                     onChange={(event) => { if (event.target.value) void loadWorkspaceTables(activeTab.id, { ...activeTab.catalogCfg, database: event.target.value }); }}
                   >
-                    <option value="" disabled>{activeTab.databaseLoading ? "正在读取数据库…" : "请选择数据库"}</option>
+                    <option value="" disabled>{activeTab.databaseLoading ? tr("正在读取数据库…", "Loading databases…") : tr("请选择数据库", "Select a database")}</option>
                     {activeTab.databases.map((database) => <option value={database} key={database}>{database}</option>)}
                   </select>
                   {needsDatabase && !workspaceLoading && !activeTab.objectError && (
-                    <p>{activeTab.databases.length ? `发现 ${activeTab.databases.length} 个数据库，选择后加载该库的表。` : "未找到可访问的数据库，请检查权限或刷新列表。"}</p>
+                    <p>{activeTab.databases.length ? tr(`发现 ${activeTab.databases.length} 个数据库，选择后加载该库的表。`, `Found ${activeTab.databases.length} databases. Select one to load its objects.`) : tr("未找到可访问的数据库，请检查权限或刷新列表。", "No accessible databases found. Check permissions or refresh.")}</p>
                   )}
                 </div>
               )}
-              {activeTab.objectError && <div className="workspace-object-error" role="alert"><span>{activeTab.objectError}</span><button className="btn xs" disabled={busy || workspaceLoading} onClick={() => void loadTableListInTab(activeTab.id)}>重试</button></div>}
+              {activeTab.objectError && <div className="workspace-object-error" role="alert"><span>{activeTab.objectError}</span><button className="btn xs" disabled={busy || workspaceLoading} onClick={() => void loadTableListInTab(activeTab.id)}>{tr("重试", "Retry")}</button></div>}
               <div className="sidebar-section-head object-context">
                 <button
                   className="sidebar-section-toggle"
@@ -2475,7 +2527,7 @@ export default function App() {
                   ) : (
                     <ChevronRight size={13} />
                   )}
-                  <span className="conn-mini-name" title={activeTab.cfg.name || "未命名"}>{activeTab.cfg.name || "未命名"}</span>
+                  <span className="conn-mini-name" title={activeTab.cfg.name || tr("未命名", "Untitled")}>{activeTab.cfg.name || tr("未命名", "Untitled")}</span>
                 </button>
                 <span className="sidebar-count">{activeTab.tableList.length}</span>
               </div>
@@ -2487,13 +2539,13 @@ export default function App() {
                     <input
                       value={tableFilter}
                       onChange={(e) => setTableFilter(e.target.value)}
-                      aria-label="搜索当前连接的表或键"
-                      placeholder={activeKind === "redis" ? "搜索键…" : "搜索表或视图…"}
+                      aria-label={tr("搜索当前连接的表或键", "Filter tables or keys")}
+                      placeholder={activeKind === "redis" ? tr("搜索键…", "Filter keys…") : activeKind === "mongodb" ? tr("搜索集合…", "Filter collections…") : tr("搜索表或视图…", "Filter tables or views…")}
                     />
                     {tableFilter && (
                       <button
                         className="icon-btn"
-                        title="清空过滤"
+                        title={tr("清空过滤", "Clear filter")}
                         onClick={() => setTableFilter("")}
                       >
                         <X size={11} />
@@ -2501,26 +2553,26 @@ export default function App() {
                     )}
                   </div>
                   <div className="schema-tree">
-                    {workspaceLoading && <div className="loading-hint">正在加载当前数据库的对象…</div>}
+                    {workspaceLoading && <div className="loading-hint">{tr("正在加载当前数据库的对象…", "Loading database objects…")}</div>}
                     <div className="object-list-label">
-                      {activeKind === "redis" ? "键" : "表与视图"}
+                      {activeKind === "redis" ? tr("键", "Keys") : activeKind === "mongodb" ? tr("集合", "Collections") : tr("表与视图", "Tables & Views")}
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        {activeKind !== "redis" && !activeTab.cfg.readOnly && (
+                        {supportsRelationalEdit(activeKind) && !activeTab.cfg.readOnly && (
                           <button
                             className="link-toggle-btn"
                             onClick={() => setCreateTableOpen(true)}
-                            title="新建数据表"
+                            title={tr("新建数据表", "Create new table")}
                           >
-                            + 新建表
+                            + {t(locale, "createTable")}
                           </button>
                         )}
                         {activeKind === "redis" && (
                           <button
                             className="link-toggle-btn"
                             onClick={() => setRedisTreeMode((v) => !v)}
-                            title="切换按 : 分隔的树形 / 平铺视图"
+                            title={tr("切换按 : 分隔的树形 / 平铺视图", "Toggle namespace tree / flat view")}
                           >
-                            {redisTreeMode ? "平铺" : "树形"}
+                            {redisTreeMode ? tr("平铺", "Flat") : tr("树形", "Tree")}
                           </button>
                         )}
                         {activeTab.tableList.length}
@@ -2541,7 +2593,7 @@ export default function App() {
                               className={`object-cat-pill ${objectCategory === cat ? "active" : ""}`}
                               onClick={() => setObjectCategory(cat)}
                             >
-                              {cat === "all" ? "全部" : cat === "tables" ? "表" : "视图"} ({count})
+                              {cat === "all" ? tr("全部", "All") : cat === "tables" ? tr("表", "Tables") : tr("视图", "Views")} ({count})
                             </button>
                           );
                         })}
@@ -2558,7 +2610,7 @@ export default function App() {
                     ).length === 0 &&
                       !busy && !workspaceLoading && !activeTab.objectError && (
                         <div className="schema-empty">
-                          {tableFilter ? "无匹配对象" : "暂无对象"}
+                          {tableFilter ? tr("无匹配对象", "No matching objects") : tr("暂无对象", "No objects")}
                         </div>
                       )}
                     {activeKind === "redis" && redisTreeMode ? (
@@ -2614,7 +2666,7 @@ export default function App() {
             </div>
           <div className="sidebar-actions">
             <details className="connection-tools">
-              <summary><FolderInput size={15} />连接导入 / 导出<ChevronDown size={13} /></summary>
+              <summary><FolderInput size={15} />{tr("连接导入 / 导出", "Import / Export")}<ChevronDown size={13} /></summary>
               <div className="connection-tools-body">
             <button
               className="btn block"
@@ -2622,7 +2674,7 @@ export default function App() {
               disabled={busy}
             >
               <Download size={15} />
-              导出连接（JSON）
+              {tr("导出连接（JSON）", "Export Connections (JSON)")}
             </button>
             <button
               className="btn block"
@@ -2630,7 +2682,7 @@ export default function App() {
               disabled={busy}
             >
               <Upload size={15} />
-              导入 Navicat（.ncx）
+              {tr("导入 Navicat（.ncx）", "Import Navicat (.ncx)")}
             </button>
             <input
               ref={navicatRef}
@@ -2645,7 +2697,7 @@ export default function App() {
               disabled={busy}
             >
               <Upload size={15} />
-              导入连接（JSON）
+              {tr("导入连接（JSON）", "Import Connections (JSON)")}
             </button>
             <input
               ref={fileRef}
@@ -2669,8 +2721,8 @@ export default function App() {
           className={`split-resizer split-resizer-vertical ${resizingTarget === "sidebar" ? "dragging" : ""}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调整左侧边栏宽度（双击恢复默认）"
-          title="拖动调整侧栏宽度（双击恢复默认）"
+          aria-label={tr("拖动调整左侧边栏宽度（双击恢复默认）", "Drag to resize sidebar width (double-click to reset)")}
+          title={tr("拖动调整侧栏宽度（双击恢复默认）", "Drag to resize sidebar (double-click to reset)")}
           onMouseDown={startSidebarResize}
           onDoubleClick={() => {
             setSidebarWidth(326);
@@ -2685,7 +2737,7 @@ export default function App() {
           {view === "connections" && (
             <>
               {connDiag && (() => {
-                const badge = diagStageBadge(connDiag.stage);
+                const badge = diagStageBadge(connDiag.stage, locale);
                 return (
                   <div className="conn-diag-card" role="alert">
                     <div className="conn-diag-head">
@@ -2697,7 +2749,7 @@ export default function App() {
                         className="icon-btn"
                         style={{ marginLeft: "auto" }}
                         onClick={() => setConnDiag(null)}
-                        aria-label="关闭诊断详情"
+                        aria-label={tr("关闭诊断详情", "Close diagnostics")}
                       >
                         <X size={14} />
                       </button>
@@ -2712,18 +2764,18 @@ export default function App() {
                     )}
                     {connDiag.rawError && connDiag.rawError !== connDiag.summary && (
                       <details className="conn-diag-raw">
-                        <summary>查看底层原始错误信息</summary>
+                        <summary>{tr("查看底层原始错误信息", "View raw driver error")}</summary>
                         <div className="conn-diag-raw-body">
                           <pre className="mono">{connDiag.rawError}</pre>
                           <button
                             className="btn xs"
                             onClick={() => {
                               void navigator.clipboard.writeText(connDiag.rawError ?? "");
-                              setNotice({ kind: "info", text: "已复制原始错误信息" });
+                              setNotice({ kind: "info", text: tr("已复制原始错误信息", "Raw error copied") });
                             }}
                           >
                             <Copy size={12} />
-                            复制
+                            {tr("复制", "Copy")}
                           </button>
                         </div>
                       </details>
@@ -2735,32 +2787,32 @@ export default function App() {
                 <section className="panel">
                   <div className="page-head">
                     <div>
-                      <h2>{form.id ? "编辑连接" : "新建连接"}</h2>
+                      <h2>{form.id ? tr("编辑连接", "Edit Connection") : tr("新建连接", "New Connection")}</h2>
                       <p className="muted">
-                        密码只保存在本机加密存储中，导出 JSON 时会自动脱敏。
+                        {tr("密码只保存在本机加密存储中，导出 JSON 时会自动脱敏。", "Passwords are encrypted locally and automatically masked on export.")}
                       </p>
                     </div>
                     <button className="btn" onClick={() => setForm(null)}>
                       <X size={15} />
-                      取消
+                      {t(locale, "cancel")}
                     </button>
                   </div>
 
                   <div className="form-grid">
                     <label className="field">
-                      名称
+                      {tr("名称", "Name")}
                       <input
                         value={form.name}
                         onChange={(e) => updateForm("name", e.target.value)}
-                        placeholder="例如：本地开发库"
+                        placeholder={tr("例如：本地开发库", "e.g. Local Dev DB")}
                       />
                     </label>
                     <label className="field">
-                      分组
+                      {tr("分组", "Group")}
                       <input
                         value={form.group ?? ""}
                         onChange={(e) => updateForm("group", e.target.value || undefined)}
-                        placeholder="例如：开发环境、测试环境"
+                        placeholder={tr("例如：开发环境、测试环境", "e.g. Development, Staging")}
                         list="group-options"
                       />
                       <datalist id="group-options">
@@ -2770,7 +2822,7 @@ export default function App() {
                       </datalist>
                     </label>
                     <label className="field">
-                      类型
+                      {tr("类型", "Engine")}
                       <select
                         value={form.kind}
                         onChange={(e) =>
@@ -2788,7 +2840,7 @@ export default function App() {
                     {!isLocalFileDb(form.kind) && (
                       <>
                         <label className="field">
-                          主机
+                          {tr("主机", "Host")}
                           <input
                             value={form.host}
                             onChange={(e) =>
@@ -2798,7 +2850,7 @@ export default function App() {
                           />
                         </label>
                         <label className="field">
-                          端口
+                          {tr("端口", "Port")}
                           <input
                             type="number"
                             value={form.port ?? ""}
@@ -2818,10 +2870,10 @@ export default function App() {
                       className={`field ${isLocalFileDb(form.kind) ? "span-2" : ""}`}
                     >
                       {isLocalFileDb(form.kind)
-                        ? "数据库文件路径"
+                        ? tr("数据库文件路径", "Database File Path")
                         : form.kind === "redis"
-                          ? "Redis DB 编号"
-                          : "数据库名"}
+                          ? tr("Redis DB 编号", "Redis DB Index")
+                          : tr("数据库名", "Database")}
                       <div className="input-with-btn">
                         <input
                           value={form.database}
@@ -2830,16 +2882,16 @@ export default function App() {
                           }
                           placeholder={
                             form.kind === "sqlite"
-                              ? "/path/to/database.db 或 :memory:"
+                              ? tr("/path/to/database.db 或 :memory:", "/path/to/database.db or :memory:")
                               : form.kind === "duckdb"
-                                ? "/path/to/analytics.duckdb 或 :memory:"
+                                ? tr("/path/to/analytics.duckdb 或 :memory:", "/path/to/analytics.duckdb or :memory:")
                                 : form.kind === "redis"
                                   ? "0"
                                   : form.kind === "mssql"
-                                    ? "master 或业务库名"
+                                    ? tr("master 或业务库名", "master or database name")
                                     : form.kind === "clickhouse"
                                       ? "default"
-                                      : "数据库名"
+                                      : tr("数据库名", "Database name")
                           }
                         />
                         {isLocalFileDb(form.kind) && (
@@ -2847,10 +2899,10 @@ export default function App() {
                             type="button"
                             className="btn xs"
                             onClick={() => void pickSqliteFile(form.kind)}
-                            title={form.kind === "duckdb" ? "选择本地 DuckDB 数据库文件" : "选择本地 SQLite 数据库文件"}
+                            title={form.kind === "duckdb" ? tr("选择本地 DuckDB 数据库文件", "Choose local DuckDB file") : tr("选择本地 SQLite 数据库文件", "Choose local SQLite file")}
                           >
                             <FolderOpen size={13} />
-                            选择文件
+                            {tr("选择文件", "Browse")}
                           </button>
                         )}
                       </div>
@@ -2859,7 +2911,7 @@ export default function App() {
                     {!isLocalFileDb(form.kind) && (
                       <>
                         <label className="field">
-                          用户名
+                          {tr("用户名", "Username")}
                           <input
                             value={form.username ?? ""}
                             onChange={(e) =>
@@ -2869,7 +2921,7 @@ export default function App() {
                           />
                         </label>
                         <label className="field">
-                          密码
+                          {tr("密码", "Password")}
                           <input
                             type="password"
                             value={form.password ?? ""}
@@ -2878,13 +2930,13 @@ export default function App() {
                             }
                             placeholder={
                               form.password === "********"
-                                ? "保持原密码不变"
+                                ? tr("保持原密码不变", "Keep saved password")
                                 : ""
                             }
                           />
                         </label>
                         <label className="field">
-                          SSL / TLS 模式
+                          {tr("SSL / TLS 模式", "SSL / TLS Mode")}
                           <select
                             value={effectiveSslMode(form)}
                             onChange={(e) => {
@@ -2894,17 +2946,17 @@ export default function App() {
                               );
                             }}
                           >
-                            <option value="disable">关闭 (disable)</option>
-                            <option value="prefer">优先加密 (prefer)</option>
-                            <option value="require">强制加密 (require)</option>
-                            <option value="verify-ca">校验 CA 证书 (verify-ca)</option>
-                            <option value="verify-full">严格校验证书与主机名 (verify-full)</option>
+                            <option value="disable">{tr("关闭 (disable)", "Disabled (disable)")}</option>
+                            <option value="prefer">{tr("优先加密 (prefer)", "Prefer TLS (prefer)")}</option>
+                            <option value="require">{tr("强制加密 (require)", "Require TLS (require)")}</option>
+                            <option value="verify-ca">{tr("校验 CA 证书 (verify-ca)", "Verify CA (verify-ca)")}</option>
+                            <option value="verify-full">{tr("严格校验证书与主机名 (verify-full)", "Verify Full Hostname (verify-full)")}</option>
                           </select>
                         </label>
                       </>
                     )}
                     <label className="field">
-                      环境标签
+                      {tr("环境标签", "Environment")}
                       <select
                         value={form.env ?? ""}
                         onChange={(e) =>
@@ -2914,10 +2966,10 @@ export default function App() {
                           )
                         }
                       >
-                        <option value="">无标签</option>
-                        <option value="dev">开发 (DEV)</option>
-                        <option value="test">测试 (TEST)</option>
-                        <option value="prod">生产 (PROD)</option>
+                        <option value="">{tr("无标签", "None")}</option>
+                        <option value="dev">{tr("开发 (DEV)", "Development (DEV)")}</option>
+                        <option value="test">{tr("测试 (TEST)", "Staging / Test (TEST)")}</option>
+                        <option value="prod">{tr("生产 (PROD)", "Production (PROD)")}</option>
                       </select>
                     </label>
                     <label className="field check-field">
@@ -2928,7 +2980,7 @@ export default function App() {
                           updateForm("readOnly", e.target.checked)
                         }
                       />
-                      只读模式（禁止写 SQL 与改结构）
+                      {tr("只读模式（禁止写 SQL 与改结构）", "Read-only mode (block writes & DDL)")}
                     </label>
                   </div>
 
@@ -2954,23 +3006,23 @@ export default function App() {
                           )
                         }
                       />
-                      使用 SSH 隧道
+                      {tr("使用 SSH 隧道", "Use SSH Tunnel")}
                     </label>
 
                     {form.ssh?.enabled && (
                       <div className="form-grid ssh-fields">
                         <label className="field">
-                          SSH 主机
+                          {tr("SSH 主机", "SSH Host")}
                           <input
                             value={form.ssh.host}
                             onChange={(e) =>
                               updateSsh("host", e.target.value)
                             }
-                            placeholder="跳板机 IP"
+                            placeholder={tr("跳板机 IP", "Bastion host / IP")}
                           />
                         </label>
                         <label className="field">
-                          SSH 端口
+                          {tr("SSH 端口", "SSH Port")}
                           <input
                             type="number"
                             value={form.ssh.port || 22}
@@ -2980,7 +3032,7 @@ export default function App() {
                           />
                         </label>
                         <label className="field">
-                          SSH 用户
+                          {tr("SSH 用户", "SSH User")}
                           <input
                             value={form.ssh.user}
                             onChange={(e) =>
@@ -2990,7 +3042,7 @@ export default function App() {
                           />
                         </label>
                         <label className="field">
-                          认证方式
+                          {tr("认证方式", "Auth Method")}
                           <select
                             value={form.ssh.auth ?? "password"}
                             onChange={(e) =>
@@ -3000,13 +3052,13 @@ export default function App() {
                               )
                             }
                           >
-                            <option value="password">密码</option>
-                            <option value="key">私钥</option>
+                            <option value="password">{tr("密码", "Password")}</option>
+                            <option value="key">{tr("私钥", "Private Key")}</option>
                           </select>
                         </label>
                         {form.ssh.auth === "key" ? (
                           <label className="field span-2">
-                            私钥路径
+                            {tr("私钥路径", "Private Key Path")}
                             <div className="input-with-btn">
                               <input
                                 value={form.ssh.keyPath ?? ""}
@@ -3019,16 +3071,16 @@ export default function App() {
                                 type="button"
                                 className="btn xs"
                                 onClick={() => void pickSshKeyFile()}
-                                title="选择本地 SSH 私钥文件"
+                                title={tr("选择本地 SSH 私钥文件", "Choose local SSH private key")}
                               >
                                 <FolderOpen size={13} />
-                                浏览
+                                {tr("浏览", "Browse")}
                               </button>
                             </div>
                           </label>
                         ) : (
                           <label className="field span-2">
-                            SSH 密码
+                            {tr("SSH 密码", "SSH Password")}
                             <input
                               type="password"
                               value={form.ssh.password ?? ""}
@@ -3037,7 +3089,7 @@ export default function App() {
                               }
                               placeholder={
                                 form.ssh.password === "********"
-                                  ? "留空保持原密码"
+                                  ? tr("留空保持原密码", "Keep saved password")
                                   : ""
                               }
                             />
@@ -3051,7 +3103,7 @@ export default function App() {
                             style={{ fontSize: "0.82rem", padding: "4px 12px" }}
                           >
                             <Server size={14} />
-                            测试 SSH
+                            {tr("测试 SSH", "Test SSH")}
                           </button>
                         </div>
                       </div>
@@ -3065,7 +3117,7 @@ export default function App() {
                       disabled={busy}
                     >
                       <Save size={15} />
-                      保存连接
+                      {tr("保存连接", "Save Connection")}
                     </button>
                     <button
                       className="btn"
@@ -3073,7 +3125,7 @@ export default function App() {
                       disabled={busy}
                     >
                       <PlugZap size={15} />
-                      测试连接
+                      {t(locale, "testConn")}
                     </button>
                   </div>
                 </section>
@@ -3081,20 +3133,20 @@ export default function App() {
                 <section className="panel">
                   <div className="page-head">
                     <div>
-                      <h2>已保存连接</h2>
+                      <h2>{tr("已保存连接", "Saved Connections")}</h2>
                       <p className="muted">
-                        共 {connections.length} 条，密码已加密存储在本机。
+                        {tr(`共 ${connections.length} 条，密码已加密存储在本机。`, `${connections.length} saved · Passwords are encrypted locally.`)}
                       </p>
                     </div>
                     <div className="row">
-                      <button className="btn" onClick={() => openGroupDialog()} disabled={busy}><FolderInput size={15} />新建分组</button>
+                      <button className="btn" onClick={() => openGroupDialog()} disabled={busy}><FolderInput size={15} />{tr("新建分组", "New Group")}</button>
                     <button
                       className="btn"
                       onClick={() => void loadConnections()}
                       disabled={busy}
                     >
                       <RefreshCw size={15} />
-                      刷新
+                      {t(locale, "refresh")}
                     </button>
                     </div>
                   </div>
@@ -3102,7 +3154,7 @@ export default function App() {
                   {connections.length === 0 && savedGroups.length === 0 ? (
                     <div className="empty">
                       <Database size={28} />
-                      <p>还没有保存的连接，点击左上角「新建连接」开始。</p>
+                      <p>{tr("还没有保存的连接，点击左上角「新建连接」开始。", 'No saved connections yet. Click "+" in the sidebar to add one.')}</p>
                     </div>
                   ) : (
                     <div className="conn-grouped-list">
@@ -3120,16 +3172,16 @@ export default function App() {
                                 {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                                 {isCollapsed ? <Folder size={14} /> : <FolderOpen size={14} />}
                                 <span className="conn-group-name">
-                                  {isUngrouped ? "未分组" : group}
+                                  {isUngrouped ? tr("未分组", "Ungrouped") : group}
                                 </span>
                                 <span className="conn-group-count">{groupConns.length}</span>
                               </button>
                               {!isUngrouped && (
                                 <div className="conn-group-actions">
-                                  <button className="btn xs" onClick={() => openGroupDialog(group)}><Plus size={13} />添加连接</button>
+                                  <button className="btn xs" onClick={() => openGroupDialog(group)}><Plus size={13} />{tr("添加连接", "Add Connections")}</button>
                                   <button
                                     className="icon-btn"
-                                    title="重命名分组"
+                                    title={tr("重命名分组", "Rename group")}
                                     onClick={() => {
                                       setRenamingGroup(group);
                                       setRenameGroupValue(group);
@@ -3139,7 +3191,7 @@ export default function App() {
                                   </button>
                                   <button
                                     className="icon-btn danger"
-                                    title="删除分组（连接保留）"
+                                    title={tr("删除分组（连接保留）", "Delete group (connections kept)")}
                                     onClick={() => handleDeleteGroup(group)}
                                   >
                                     <Trash2 size={13} />
@@ -3158,10 +3210,10 @@ export default function App() {
                                     if (e.key === "Enter") handleRenameGroup(group);
                                     if (e.key === "Escape") { setRenamingGroup(null); setRenameGroupValue(""); }
                                   }}
-                                  placeholder="输入新分组名"
+                                  placeholder={tr("输入新分组名", "New group name")}
                                 />
-                                <button className="btn primary" style={{ fontSize: 11, padding: "2px 8px" }} onClick={() => handleRenameGroup(group)}>确定</button>
-                                <button className="btn" style={{ fontSize: 11, padding: "2px 8px" }} onClick={() => { setRenamingGroup(null); setRenameGroupValue(""); }}>取消</button>
+                                <button className="btn primary" style={{ fontSize: 11, padding: "2px 8px" }} onClick={() => handleRenameGroup(group)}>{tr("确定", "OK")}</button>
+                                <button className="btn" style={{ fontSize: 11, padding: "2px 8px" }} onClick={() => { setRenamingGroup(null); setRenameGroupValue(""); }}>{t(locale, "cancel")}</button>
                               </div>
                             )}
                             {/* 分组内的连接列表 */}
@@ -3183,10 +3235,10 @@ export default function App() {
                                       </span>
                                       <div className="conn-text">
                                         <div className="conn-name">
-                                          {cfg.name || "未命名"}
+                                          {cfg.name || tr("未命名", "Untitled")}
                                         </div>
                                         <div className="conn-detail">
-                                          {cfg.kind === "sqlite"
+                                          {isLocalFileDb(cfg.kind)
                                             ? cfg.database
                                             : `${cfg.host}:${cfg.port ?? ""}${
                                                 cfg.database
@@ -3290,7 +3342,7 @@ export default function App() {
                         void handleCloseTab(tab.id);
                       }
                     }}
-                    title={`${tab.cfg.name || tab.cfg.kind} · 中键关闭`}
+                    title={tr(`${tab.cfg.name || tab.cfg.kind} · 中键关闭`, `${tab.cfg.name || tab.cfg.kind} · Middle-click to close`)}
                   >
                     <span className={`kind-dot kind-dot-${tab.cfg.kind}`} />
                     {tab.cfg.env && (
@@ -3301,10 +3353,10 @@ export default function App() {
                     <span className="db-tab-name">
                       {tab.cfg.name || tab.cfg.kind}
                     </span>
-                    {tab.cfg.readOnly && <span className="readonly-badge">只读</span>}
+                    {tab.cfg.readOnly && <span className="readonly-badge">{tr("只读", "Read-only")}</span>}
                     <button
                       className="db-tab-close"
-                      title="关闭"
+                      title={tr("关闭", "Close")}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleCloseTab(tab.id);
@@ -3316,7 +3368,7 @@ export default function App() {
                 ))}
                 <button
                   className="db-tab-add"
-                  title="打开连接（新建 Tab）"
+                  title={tr("打开连接（新建 Tab）", "Open connection (new tab)")}
                   onClick={() => setView("connections")}
                 >
                   <Plus size={14} />
@@ -3328,8 +3380,8 @@ export default function App() {
                 <div className={`workspace-safety-banner ${activeTab.cfg.env === "prod" ? "prod" : "readonly"}`}>
                   <AlertTriangle size={14} />
                   <span>
-                    {activeTab.cfg.env === "prod" ? "生产环境 (PROD)：写操作与高危 SQL 将触发二次确认。" : ""}
-                    {activeTab.cfg.readOnly ? " 当前连接处于只读模式，后端已禁止写 SQL 与表结构修改。" : ""}
+                    {activeTab.cfg.env === "prod" ? tr("生产环境 (PROD)：写操作与高危 SQL 将触发二次确认。", "Production (PROD): writes and high-risk SQL require confirmation.") : ""}
+                    {activeTab.cfg.readOnly ? tr(" 当前连接处于只读模式，后端已禁止写 SQL 与表结构修改。", " Read-only mode enabled: backend blocks write queries and schema edits.") : ""}
                   </span>
                 </div>
               )}
@@ -3341,11 +3393,11 @@ export default function App() {
                       {envBadgeLabel(activeTab.cfg.env)}
                     </span>
                   )}
-                  {activeTab?.cfg.readOnly && <span className="readonly-badge">只读</span>}
+                  {activeTab?.cfg.readOnly && <span className="readonly-badge">{tr("只读", "Read-only")}</span>}
                   <span className="workspace-title">
-                    {activeTab?.cfg.name || "未命名"}
+                    {activeTab?.cfg.name || tr("未命名", "Untitled")}
                   </span>
-                  {hasMultipleDatabases(activeKind) && <span className="workspace-database"><Database size={13} />{activeTab?.cfg.database || "请选择数据库"}</span>}
+                  {hasMultipleDatabases(activeKind) && <span className="workspace-database"><Database size={13} />{activeTab?.cfg.database || tr("请选择数据库", "Select database")}</span>}
                   {activeTab?.activeTable && (
                     <>
                       <ChevronRight size={14} className="muted" />
@@ -3362,7 +3414,7 @@ export default function App() {
                       className="btn"
                       onClick={() => void loadTableListInTab(activeTab.id)}
                       disabled={busy || workspaceLoading}
-                      title="刷新表列表（F5）"
+                      title={tr("刷新表列表（F5）", "Refresh objects (F5)")}
                     >
                       <RefreshCw size={14} />
                       {t(locale, "refresh")}
@@ -3376,7 +3428,7 @@ export default function App() {
                           className="btn"
                           onClick={() => setCreateTableOpen(true)}
                           disabled={busy || workspaceLoading || needsDatabase}
-                          title="可视化新建数据表"
+                          title={tr("可视化新建数据表", "Visual table creation wizard")}
                         >
                           <FilePlus2 size={14} />
                           {t(locale, "createTable")}
@@ -3387,7 +3439,7 @@ export default function App() {
                           className="btn"
                           onClick={() => setErDiagramOpen(true)}
                           disabled={busy || workspaceLoading || needsDatabase}
-                          title="查看当前数据库的 ER 关系图"
+                          title={tr("查看当前数据库的 ER 关系图", "View ER diagram for this database")}
                         >
                           <GitBranch size={14} />
                           {t(locale, "erDiagram")}
@@ -3401,7 +3453,7 @@ export default function App() {
                               className="btn"
                               onClick={() => activeTab && void importSqlFileInTab(activeTab.id)}
                               disabled={busy || workspaceLoading || needsDatabase}
-                              title="选择并执行本地 .sql 脚本文件"
+                              title={tr("选择并执行本地 .sql 脚本文件", "Select and run a local .sql script")}
                             >
                               <Upload size={14} />
                               {t(locale, "importSql")}
@@ -3442,7 +3494,7 @@ export default function App() {
                               {activeTab.queries.length > 1 && (
                                 <button
                                   className="query-subtab-close"
-                                  title="关闭查询标签"
+                                  title={tr("关闭查询标签", "Close query tab")}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     closeQuerySubTab(activeTab.id, q.id);
@@ -3455,7 +3507,7 @@ export default function App() {
                           ))}
                           <button
                             className="query-subtab-add"
-                            title="新建 SQL 查询标签"
+                            title={tr("新建 SQL 查询标签", "New SQL query tab")}
                             onClick={() => addQuerySubTab(activeTab.id)}
                           >
                             <Plus size={12} />
@@ -3465,10 +3517,10 @@ export default function App() {
                           <button
                             className={`btn xs ${savedQueriesOpen ? "primary" : ""}`}
                             onClick={() => setSavedQueriesOpen((v) => !v)}
-                            title="打开或管理已保存的常用查询"
+                            title={tr("打开或管理已保存的常用查询", "Open or manage saved queries")}
                           >
                             <BookMarked size={12} />
-                            已保存查询 ({savedQueries.filter((sq) => !sq.connId || sq.connId === activeTab.id).length})
+                            {t(locale, "savedQueries")} ({savedQueries.filter((sq) => !sq.connId || sq.connId === activeTab.id).length})
                           </button>
                         </div>
                       </div>
@@ -3479,7 +3531,7 @@ export default function App() {
                       <div className="saved-queries-drawer">
                         {savedQueries.filter((sq) => !sq.connId || sq.connId === activeTab.id).length === 0 ? (
                           <div className="muted" style={{ fontSize: 12, padding: "6px 8px" }}>
-                            暂无已保存的查询。编写 SQL 后点击右侧「保存查询」即可收藏复用。
+                            {tr("暂无已保存的查询。编写 SQL 后点击右侧「保存查询」即可收藏复用。", 'No saved queries yet. Click "Save Query" to bookmark reusable SQL.')}
                           </div>
                         ) : (
                           savedQueries
@@ -3496,11 +3548,11 @@ export default function App() {
                                 >
                                   <Bookmark size={12} />
                                   <span>{sq.name}</span>
-                                  {!sq.connId && <span className="badge-muted">全局</span>}
+                                  {!sq.connId && <span className="badge-muted">{tr("全局", "Global")}</span>}
                                 </button>
                                 <button
                                   className="icon-btn danger"
-                                  title="删除已保存查询"
+                                  title={tr("删除已保存查询", "Delete saved query")}
                                   onClick={() => void handleDeleteSavedQuery(sq)}
                                 >
                                   <Trash2 size={11} />
@@ -3512,9 +3564,9 @@ export default function App() {
                     )}
 
                     <div className="sql-panel-head">
-                      <span className="sql-panel-title"><SquareTerminal size={14} />{activeKind === "redis" ? "命令查询" : "SQL 查询"}</span>
-                      <span className="sql-shortcut">⌘ / Ctrl + Enter 执行{selectedSql ? "（已选中部分）" : ""}</span>
-                      {activeKind !== "redis" && (
+                      <span className="sql-panel-title"><SquareTerminal size={14} />{activeKind === "redis" || activeKind === "mongodb" ? t(locale, "cmdQuery") : t(locale, "sqlQuery")}</span>
+                      <span className="sql-shortcut">{tr("⌘ / Ctrl + Enter 执行", "⌘ / Ctrl + Enter to run")}{selectedSql ? tr("（已选中部分）", " (selection)") : ""}</span>
+                      {activeKind !== "redis" && activeKind !== "mongodb" && (
                         <>
                           <button
                             className="btn xs"
@@ -3523,10 +3575,10 @@ export default function App() {
                               if (!activeTab) return;
                               updateSqlInTab(activeTab.id, formatSql(activeTab.sql));
                             }}
-                            title="美化并规范 SQL 排版"
+                            title={tr("美化并规范 SQL 排版", "Format SQL (Ctrl+Shift+F)")}
                           >
                             <Sparkles size={12} />
-                            格式化
+                            {t(locale, "formatSql")}
                           </button>
                           <button
                             className="btn xs"
@@ -3537,10 +3589,10 @@ export default function App() {
                               if (!target) return;
                               void runSqlInTab(activeTab.id, buildExplainSql(activeKind, target));
                             }}
-                            title="查看当前 SQL 的 EXPLAIN 执行计划"
+                            title={tr("查看当前 SQL 的 EXPLAIN 执行计划", "Inspect EXPLAIN plan for this SQL")}
                           >
                             <Zap size={12} />
-                            执行计划
+                            {t(locale, "explainPlan")}
                           </button>
                         </>
                       )}
@@ -3555,24 +3607,24 @@ export default function App() {
                             : undefined;
                           setSaveQueryDialog({
                             id: existing?.id ?? "",
-                            name: existing?.name ?? (curQ?.title || "新查询"),
+                            name: existing?.name ?? (curQ?.title || tr("新查询", "New Query")),
                             sql: activeTab.sql,
                             global: existing ? !existing.connId : false,
                           });
                         }}
-                        title="保存当前查询以便随时复用"
+                        title={tr("保存当前查询以便随时复用", "Save current query for reuse")}
                       >
                         <Bookmark size={12} />
-                        保存查询
+                        {t(locale, "saveQuery")}
                       </button>
                       {activeQueryId && (
                         <button
                           className="btn danger"
                           onClick={() => void cancelActiveQuery()}
-                          title="取消当前正在执行的查询"
+                          title={tr("取消当前正在执行的查询", "Cancel running query")}
                         >
                           <X size={13} />
-                          取消
+                          {t(locale, "cancel")}
                         </button>
                       )}
                       {selectedSql && !busy && (
@@ -3580,10 +3632,10 @@ export default function App() {
                           className="btn"
                           onClick={() => void runSqlInTab(activeTab!.id, selectedSql)}
                           disabled={workspaceLoading || needsDatabase}
-                          title="仅执行编辑器中选中的 SQL 片段"
+                          title={tr("仅执行编辑器中选中的 SQL 片段", "Run selected SQL snippet only")}
                         >
                           <Play size={13} />
-                          执行选中
+                          {t(locale, "runSelected")}
                         </button>
                       )}
                       <button
@@ -3623,8 +3675,8 @@ export default function App() {
                   className={`split-resizer split-resizer-horizontal ${resizingTarget === "editor" ? "dragging" : ""}`}
                   role="separator"
                   aria-orientation="horizontal"
-                  aria-label="拖动调整 SQL 编辑区高度（双击恢复默认）"
-                  title="拖动调整编辑区高度（双击恢复默认）"
+                  aria-label={tr("拖动调整 SQL 编辑区高度（双击恢复默认）", "Drag to resize SQL editor height (double-click to reset)")}
+                  title={tr("拖动调整编辑区高度（双击恢复默认）", "Drag to resize editor height (double-click to reset)")}
                   onMouseDown={startEditorResize}
                   onDoubleClick={() => {
                     setEditorHeight(260);
@@ -3659,7 +3711,7 @@ export default function App() {
                       onClick={() => setActiveWorkbenchTab("sql")}
                     >
                       <SquareTerminal size={13} />
-                      查询结果
+                      {t(locale, "tabQueryResult")}
                       {activeTab?.sqlResult && <span className="tab-badge">{activeTab.sqlResult.rowCount}</span>}
                     </button>
                   </div>
@@ -3675,7 +3727,7 @@ export default function App() {
                   {activeWorkbenchTab === "sql" && !activeTab?.sqlResult && (
                     <div className="empty-hint">
                       <SquareTerminal size={24} />
-                      <p>在上方输入并执行查询，结果将在此处显示</p>
+                      <p>{tr("在上方输入并执行查询，结果将在此处显示", "Run a query above to view results here")}</p>
                     </div>
                   )}
 
@@ -3685,7 +3737,7 @@ export default function App() {
                       {!activeTab?.activeTable ? (
                         <div className="empty-hint">
                           <Search size={24} />
-                          <p>{needsDatabase ? "请先从左侧选择数据库，再查看表结构" : workspaceLoading ? "正在加载数据库对象…" : "从左侧选择一个表/键查看结构"}</p>
+                          <p>{needsDatabase ? tr("请先从左侧选择数据库，再查看表结构", "Select a database on the left to inspect table schemas") : workspaceLoading ? tr("正在加载数据库对象…", "Loading database objects…") : tr("从左侧选择一个表/键查看结构", "Select a table or key on the left to view structure")}</p>
                         </div>
                       ) : activeTab?.tableDetail ? (
                         <TableStructureEditor
@@ -3711,7 +3763,7 @@ export default function App() {
                           })}
                           onLoadSql={(ddlSql) => {
                             addQuerySubTab(activeTab.id, `DDL: ${tableBaseName(activeTab.activeTable!)}`, ddlSql);
-                            setNotice({ kind: "info", text: "已将 DDL 载入新查询标签" });
+                            setNotice({ kind: "info", text: tr("已将 DDL 载入新查询标签", "Loaded DDL into a new query tab") });
                           }}
                           onReload={async () => {
                             const detail = await backend.dbTableInfo(activeTab.cfg, activeTab.activeTable!);
@@ -3721,13 +3773,13 @@ export default function App() {
                               const rows = await backend.dbTableRows(activeTab.cfg, activeTab.activeTable!, pageSize, 0);
                               setOpenTabs((previous) => previous.map((tab) => tab.id === activeTab.id && tab.cfg.database === activeTab.cfg.database && tab.activeTable === activeTab.activeTable ? { ...tab, tableRows: rows } : tab));
                             } catch (issue) {
-                              setNotice({ kind: "error", text: `结构已刷新，但数据预览加载失败：${cleanErr(issue)}` });
+                              setNotice({ kind: "error", text: tr(`结构已刷新，但数据预览加载失败：${cleanErr(issue)}`, `Schema refreshed, but data preview failed: ${cleanErr(issue)}`) });
                             }
                           }}
                           onLog={(sql, success, error) => logSql(activeTab.cfg, sql, success, undefined, undefined, error)}
                         />
                       ) : busy ? (
-                        <div className="loading-hint">加载中…</div>
+                        <div className="loading-hint">{tr("加载中…", "Loading…")}</div>
                       ) : null}
                     </div>
                   )}
@@ -3738,7 +3790,7 @@ export default function App() {
                       {!activeTab?.activeTable ? (
                         <div className="empty-hint">
                           <Search size={24} />
-                          <p>{needsDatabase ? "请先从左侧选择数据库，再查看数据" : "从左侧选择一个表/键查看数据"}</p>
+                          <p>{needsDatabase ? tr("请先从左侧选择数据库，再查看数据", "Select a database on the left to view rows") : tr("从左侧选择一个表/键查看数据", "Select a table or key on the left to browse data")}</p>
                         </div>
                       ) : activeKind === "redis" ? (
                         <RedisKeyInspector
@@ -3790,7 +3842,7 @@ export default function App() {
                           onNotice={(kind, text) => setNotice({ kind, text })}
                         />
                       ) : busy ? (
-                        <div className="loading-hint">加载中…</div>
+                        <div className="loading-hint">{tr("加载中…", "Loading…")}</div>
                       ) : null}
                     </div>
                   )}
@@ -3834,9 +3886,9 @@ export default function App() {
                     format,
                     destPath,
                   });
-                  setNotice({ kind: "info", text: `已导出 ${count} 条审计日志 → ${destPath}` });
+                  setNotice({ kind: "info", text: tr(`已导出 ${count} 条审计日志 → ${destPath}`, `Exported ${count} audit records → ${destPath}`) });
                 } catch (e) {
-                  setNotice({ kind: "error", text: `导出审计日志失败: ${cleanErr(e)}` });
+                  setNotice({ kind: "error", text: tr(`导出审计日志失败: ${cleanErr(e)}`, `Failed to export audit logs: ${cleanErr(e)}`) });
                 }
               }}
               onClear={async (scope) => {
@@ -3847,8 +3899,14 @@ export default function App() {
                       )
                     : undefined;
                 const prompt = bucket
-                  ? `确认清空「${bucket.connName} / ${bucket.database || "默认库"}」的审计日志及其本地 JSONL 文件？`
-                  : "确认清空全部数据库的审计日志及其本地 JSONL 文件？";
+                  ? tr(
+                      `确认清空「${bucket.connName} / ${bucket.database || "默认库"}」的审计日志及其本地 JSONL 文件？`,
+                      `Clear audit logs and local JSONL file for "${bucket.connName} / ${bucket.database || "default"}"?`,
+                    )
+                  : tr(
+                      "确认清空全部数据库的审计日志及其本地 JSONL 文件？",
+                      "Clear all database audit logs and local JSONL files?",
+                    );
                 if (!window.confirm(prompt)) return;
                 try {
                   if (bucket) {
@@ -3864,7 +3922,7 @@ export default function App() {
                   }
                   await refreshAuditLogs();
                 } catch (e) {
-                  setNotice({ kind: "error", text: `清理审计日志失败: ${cleanErr(e)}` });
+                  setNotice({ kind: "error", text: tr(`清理审计日志失败: ${cleanErr(e)}`, `Failed to clear audit logs: ${cleanErr(e)}`) });
                 }
               }}
               onLoadToEditor={
@@ -3885,9 +3943,9 @@ export default function App() {
                 <section className="panel sync-panel">
                   <div className="page-head">
                     <div>
-                      <h2>{syncForm.id ? "编辑同步配置" : "新建同步配置"}</h2>
+                      <h2>{syncForm.id ? tr("编辑同步配置", "Edit Sync Config") : tr("新建同步配置", "New Sync Config")}</h2>
                       <p className="muted">
-                        选择源连接和目标连接，勾选需要同步的表；目标表不存在时会自动创建。
+                        {tr("选择源连接和目标连接，勾选需要同步的表；目标表不存在时会自动创建。", "Select source and target connections, then choose tables to sync. Missing target tables will be created automatically.")}
                       </p>
                     </div>
                     <button
@@ -3896,17 +3954,17 @@ export default function App() {
                       disabled={busy}
                     >
                       <X size={15} />
-                      取消
+                      {t(locale, "cancel")}
                     </button>
                   </div>
 
                   <div className="form-grid">
                     <label className="field span-2">
-                      配置名称
+                      {tr("配置名称", "Config Name")}
                       <input
                         value={syncForm.name}
                         onChange={(e) => updateSyncForm("name", e.target.value)}
-                        placeholder="例如：测试库 → 正式库"
+                        placeholder={tr("例如：测试库 → 正式库", "e.g. Staging → Production")}
                       />
                     </label>
                   </div>
@@ -3915,23 +3973,23 @@ export default function App() {
                     {/* 左栏：源 */}
                     <div className="sync-side">
                       <div className="sync-side-head">
-                        <span className="sync-side-tag source">源</span>
-                        <span className="muted">选择源连接并勾选要同步的表</span>
+                        <span className="sync-side-tag source">{tr("源", "SRC")}</span>
+                        <span className="muted">{tr("选择源连接并勾选要同步的表", "Choose source connection and tables")}</span>
                       </div>
                       <label className="field">
-                        源连接
+                        {tr("源连接", "Source Connection")}
                         <select
                           value={syncForm.sourceId}
                           onChange={(e) =>
                             void handleSyncSourceChange(e.target.value)
                           }
                         >
-                          <option value="">请选择源连接</option>
+                          <option value="">{tr("请选择源连接", "Select source connection")}</option>
                           {connections
-                            .filter((c) => c.kind !== "redis")
+                            .filter((c) => supportsRelationalEdit(c.kind))
                             .map((c) => (
                               <option key={c.id} value={c.id}>
-                                {c.name || c.kind}（{c.kind}）
+                                {c.name || c.kind} ({DB_KIND_META[c.kind]?.short ?? c.kind})
                               </option>
                             ))}
                         </select>
@@ -3940,17 +3998,17 @@ export default function App() {
                       <div className="sync-tables-box">
                         <div className="info-section-title">
                           <ListChecks size={13} />
-                          源表（{syncForm.tables.length}/{syncSourceTables.length}）
+                          {tr("源表", "Source Tables")} ({syncForm.tables.length}/{syncSourceTables.length})
                         </div>
                         {syncTablesLoading ? (
                           <div className="loading-hint sync-loading">
                             <Loader2 className="spin" size={16} />
-                            正在加载源表…
+                            {tr("正在加载源表…", "Loading source tables…")}
                           </div>
                         ) : syncSourceTables.length === 0 ? (
                           <div className="empty-hint">
                             <Search size={22} />
-                            <p>请先选择源连接，加载后可勾选需要同步的表。</p>
+                            <p>{tr("请先选择源连接，加载后可勾选需要同步的表。", "Select a source connection to load tables.")}</p>
                           </div>
                         ) : (
                           <>
@@ -3962,11 +4020,11 @@ export default function App() {
                                 {syncSourceTables.every((t) =>
                                   syncForm.tables.includes(t.name),
                                 )
-                                  ? "取消全选"
-                                  : "全选"}
+                                  ? tr("取消全选", "Unselect All")
+                                  : tr("全选", "Select All")}
                               </button>
                               <span className="muted">
-                                共 {syncSourceTables.length} 张
+                                {tr(`共 ${syncSourceTables.length} 张`, `${syncSourceTables.length} tables`)}
                               </span>
                             </div>
                             <div className="sync-table-list single-col">
@@ -4009,25 +4067,25 @@ export default function App() {
                     {/* 右栏：目标 */}
                     <div className="sync-side">
                       <div className="sync-side-head">
-                        <span className="sync-side-tag target">目标</span>
+                        <span className="sync-side-tag target">{tr("目标", "TGT")}</span>
                         <span className="muted">
-                          目标表不存在时自动创建
+                          {tr("目标表不存在时自动创建", "Missing target tables are created automatically")}
                         </span>
                       </div>
                       <label className="field">
-                        目标连接
+                        {tr("目标连接", "Target Connection")}
                         <select
                           value={syncForm.targetId}
                           onChange={(e) =>
                             void handleSyncTargetChange(e.target.value)
                           }
                         >
-                          <option value="">请选择目标连接</option>
+                          <option value="">{tr("请选择目标连接", "Select target connection")}</option>
                           {connections
-                            .filter((c) => c.kind !== "redis")
+                            .filter((c) => supportsRelationalEdit(c.kind))
                             .map((c) => (
                               <option key={c.id} value={c.id}>
-                                {c.name || c.kind}（{c.kind}）
+                                {c.name || c.kind} ({DB_KIND_META[c.kind]?.short ?? c.kind})
                               </option>
                             ))}
                         </select>
@@ -4035,14 +4093,14 @@ export default function App() {
 
                       {syncForm.targetId && (
                         <label className="field">
-                          目标数据库
+                          {tr("目标数据库", "Target Database")}
                           <select
                             value={syncForm.targetDatabase ?? ""}
                             onChange={(e) =>
                               void handleSyncTargetDatabaseChange(e.target.value)
                             }
                           >
-                            <option value="">使用连接默认库</option>
+                            <option value="">{tr("使用连接默认库", "Use connection default")}</option>
                             {syncTargetDatabases.map((db) => (
                               <option key={db} value={db}>
                                 {db}
@@ -4055,24 +4113,24 @@ export default function App() {
                       <div className="sync-tables-box">
                         <div className="info-section-title">
                           <Database size={13} />
-                          目标表结构（{syncForm.tables.length} 张）
+                          {tr(`目标表结构（${syncForm.tables.length} 张）`, `Target Table Schemas (${syncForm.tables.length})`)}
                         </div>
                         {syncTargetLoading && syncForm.targetId ? (
                           <div className="loading-hint sync-loading">
                             <Loader2 className="spin" size={16} />
-                            正在加载目标结构…
+                            {tr("正在加载目标结构…", "Loading target schemas…")}
                           </div>
                         ) : syncForm.tables.length === 0 ? (
                           <div className="empty-hint">
                             <Search size={22} />
-                            <p>在左侧勾选源表后，这里会列出对应的目标表。</p>
+                            <p>{tr("在左侧勾选源表后，这里会列出对应的目标表。", "Select source tables on the left to inspect target schemas.")}</p>
                           </div>
                         ) : (
                           <div className="sync-target-structure-list">
                             {syncTargetTables.length > 0 && (
                               <div className="sync-target-db-summary">
                                 <span className="muted">
-                                  当前库已有 {syncTargetTables.length} 张表
+                                  {tr(`当前库已有 ${syncTargetTables.length} 张表`, `${syncTargetTables.length} tables exist in target DB`)}
                                 </span>
                               </div>
                             )}
@@ -4091,7 +4149,7 @@ export default function App() {
                                       {targetName}
                                     </span>
                                     <span className="badge-muted">
-                                      {state?.detail ? "已存在" : "将创建"}
+                                      {state?.detail ? tr("已存在", "Exists") : tr("将创建", "New")}
                                     </span>
                                   </div>
                                   {state?.detail ? (
@@ -4104,7 +4162,7 @@ export default function App() {
                                     </div>
                                   ) : (
                                     <div className="sync-target-missing">
-                                      {state?.error ? "目标库暂无对应表" : "等待加载目标结构"}
+                                      {state?.error ? tr("目标库暂无对应表", "Table does not exist in target") : tr("等待加载目标结构", "Loading target schema…")}
                                     </div>
                                   )}
                                 </div>
@@ -4115,16 +4173,16 @@ export default function App() {
                       </div>
 
                       <label className="field">
-                        同步类型
+                        {tr("同步类型", "Sync Scope")}
                         <select
                           value={syncForm.syncMode ?? "structureAndData"}
                           onChange={(e) =>
                             updateSyncMode(e.target.value as SyncConfig["syncMode"])
                           }
                         >
-                          <option value="structureAndData">结构 + 数据</option>
-                          <option value="structure">仅结构（建表/列差异）</option>
-                          <option value="data">仅数据（按主键对比）</option>
+                          <option value="structureAndData">{tr("结构 + 数据", "Structure + Data")}</option>
+                          <option value="structure">{tr("仅结构（建表/列差异）", "Structure Only (DDL / columns)")}</option>
+                          <option value="data">{tr("仅数据（按主键对比）", "Data Only (PK diff)")}</option>
                         </select>
                       </label>
 
@@ -4137,7 +4195,7 @@ export default function App() {
                               updateSyncForm("dropExtraColumns", e.target.checked)
                             }
                           />
-                          结构：删除目标表中源表没有的多余列（危险）
+                          {tr("结构：删除目标表中源表没有的多余列（危险）", "Structure: drop extra target columns not in source (destructive)")}
                         </label>
                       )}
 
@@ -4151,7 +4209,7 @@ export default function App() {
                                 setSyncForm((form) => form ? { ...form, truncateTarget: e.target.checked, insertNew: e.target.checked ? true : form.insertNew } : form)
                               }
                             />
-                            数据：同步前清空目标表已有数据
+                            {tr("数据：同步前清空目标表已有数据", "Data: truncate target tables before sync")}
                           </label>
                           <label className="field check-field sync-truncate">
                             <input
@@ -4160,7 +4218,7 @@ export default function App() {
                               disabled={syncForm.truncateTarget}
                               onChange={(e) => updateSyncForm("insertNew", e.target.checked)}
                             />
-                            数据：插入新增行（目标无此主键）
+                            {tr("数据：插入新增行（目标无此主键）", "Data: insert new rows (missing PK in target)")}
                           </label>
                           <label className="field check-field sync-truncate">
                             <input
@@ -4169,7 +4227,7 @@ export default function App() {
                               disabled={syncForm.truncateTarget}
                               onChange={(e) => updateSyncForm("updateChanged", e.target.checked)}
                             />
-                            数据：更新值不一致的存量行
+                            {tr("数据：更新值不一致的存量行", "Data: update changed existing rows")}
                           </label>
                           <label className="field check-field sync-truncate">
                             <input
@@ -4178,11 +4236,11 @@ export default function App() {
                               disabled={syncForm.truncateTarget}
                               onChange={(e) => updateSyncForm("deleteExtra", e.target.checked)}
                             />
-                            数据：删除目标表中源表没有的多余行（危险）
+                            {tr("数据：删除目标表中源表没有的多余行（危险）", "Data: delete extra target rows not in source (destructive)")}
                           </label>
                           {syncForm.truncateTarget && (
                             <p className="muted" style={{ fontSize: 12, margin: "-4px 0 8px" }}>
-                              已选「清空后同步」：将清空目标表并全量插入源数据，不做逐行对比。
+                              {tr("已选「清空后同步」：将清空目标表并全量插入源数据，不做逐行对比。", "Truncate mode enabled: target tables will be cleared and reloaded without row-by-row diffing.")}
                             </p>
                           )}
                         </>
@@ -4197,7 +4255,7 @@ export default function App() {
                       disabled={busy}
                     >
                       <Save size={15} />
-                      保存配置
+                      {tr("保存配置", "Save Config")}
                     </button>
                   </div>
                 </section>
@@ -4206,9 +4264,12 @@ export default function App() {
                   <section className="panel">
                     <div className="page-head">
                       <div>
-                        <h2>数据同步</h2>
+                        <h2>{tr("数据同步", "Data Sync")}</h2>
                         <p className="muted">
-                          共 {syncConfigs.length} 个配置；支持 MySQL / PostgreSQL / SQLite 之间互相同步。
+                          {tr(
+                            `共 ${syncConfigs.length} 个配置；支持 MySQL / MariaDB / TiDB / OceanBase / PostgreSQL / SQLite 之间互相同步。`,
+                            `${syncConfigs.length} configs · Cross-database sync for MySQL-compatible, PostgreSQL, and SQLite.`,
+                          )}
                         </p>
                       </div>
                       <div className="row">
@@ -4218,7 +4279,7 @@ export default function App() {
                           disabled={busy}
                         >
                           <RefreshCw size={15} />
-                          刷新
+                          {t(locale, "refresh")}
                         </button>
                         <button
                           className="btn primary"
@@ -4226,7 +4287,7 @@ export default function App() {
                           disabled={busy}
                         >
                           <Plus size={15} />
-                          新建配置
+                          {tr("新建配置", "New Config")}
                         </button>
                       </div>
                     </div>
@@ -4234,7 +4295,7 @@ export default function App() {
                     {syncConfigs.length === 0 ? (
                       <div className="empty">
                         <ArrowLeftRight size={28} />
-                        <p>还没有同步配置，点击「新建配置」创建。</p>
+                        <p>{tr("还没有同步配置，点击「新建配置」创建。", 'No sync configurations yet. Click "New Config" to create one.')}</p>
                       </div>
                     ) : (
                       <div className="conn-list">
@@ -4246,27 +4307,27 @@ export default function App() {
                               </span>
                               <div className="conn-text">
                                 <div className="conn-name">
-                                  {cfg.name || "未命名"}
+                                  {cfg.name || tr("未命名", "Untitled")}
                                 </div>
                                 <div className="conn-detail">
                                   {syncConnName(cfg.sourceId)} →{" "}
                                   {syncConnName(cfg.targetId)}
                                   <span className="sync-table-count">
                                     {" "}
-                                    · {cfg.tables.length} 张表
+                                    · {tr(`${cfg.tables.length} 张表`, `${cfg.tables.length} tables`)}
                                   </span>
                                   {" "}
-                                  · {syncModeLabel(cfg.syncMode)}
-                                  {cfg.truncateTarget ? " · 清空后同步" : ""}
-                                  {cfg.deleteExtra ? " · 删多余行" : ""}
-                                  {cfg.dropExtraColumns ? " · 删多余列" : ""}
+                                  · {syncModeLabel(cfg.syncMode, locale)}
+                                  {cfg.truncateTarget ? tr(" · 清空后同步", " · Truncate") : ""}
+                                  {cfg.deleteExtra ? tr(" · 删多余行", " · Delete extra rows") : ""}
+                                  {cfg.dropExtraColumns ? tr(" · 删多余列", " · Drop extra cols") : ""}
                                 </div>
                               </div>
                             </div>
                             <div className="conn-actions">
                               <button
                                 className="icon-btn"
-                                title="设定自动定时同步任务"
+                                title={tr("设定自动定时同步任务", "Schedule automatic sync")}
                                 onClick={() => setQuickScheduleConfigId(cfg.id)}
                                 disabled={busy}
                               >
@@ -4274,7 +4335,7 @@ export default function App() {
                               </button>
                               <button
                                 className="icon-btn"
-                                title="预览 SQL"
+                                title={tr("预览 SQL", "Preview SQL")}
                                 onClick={() => void handlePreviewSync(cfg)}
                                 disabled={busy}
                               >
@@ -4282,7 +4343,7 @@ export default function App() {
                               </button>
                               <button
                                 className="icon-btn"
-                                title="复制配置"
+                                title={tr("复制配置", "Duplicate config")}
                                 onClick={() => void handleDuplicateSync(cfg)}
                                 disabled={busy}
                               >
@@ -4290,14 +4351,14 @@ export default function App() {
                               </button>
                               <button
                                 className="icon-btn"
-                                title="编辑"
+                                title={t(locale, "edit")}
                                 onClick={() => void handleEditSync(cfg)}
                               >
                                 <Pencil size={15} />
                               </button>
                               <button
                                 className="icon-btn danger"
-                                title="删除"
+                                title={t(locale, "delete")}
                                 onClick={() => void handleDeleteSync(cfg)}
                                 disabled={busy}
                               >
@@ -4336,42 +4397,42 @@ export default function App() {
                     <section className="panel sync-report">
                       <div className="page-head">
                         <div>
-                          <h2>同步报告</h2>
+                          <h2>{tr("同步报告", "Sync Report")}</h2>
                           <p className="muted">
                             {new Date(syncReport.startedAt).toLocaleString()}{" "}
-                            · 总耗时 {syncReport.durationMs} ms
+                            · {tr("总耗时", "Total")} {syncReport.durationMs} ms
                           </p>
                         </div>
                         <div className="sync-summary">
                           <span className="sync-stat ok">
-                            成功 {syncReport.successTables}
+                            {tr("成功", "OK")} {syncReport.successTables}
                           </span>
                           {syncReport.skippedTables > 0 && (
                             <span className="sync-stat skip">
-                              跳过 {syncReport.skippedTables}
+                              {tr("跳过", "Skipped")} {syncReport.skippedTables}
                             </span>
                           )}
                           <span className="sync-stat fail">
-                            失败 {syncReport.failedTables}
+                            {tr("失败", "Failed")} {syncReport.failedTables}
                           </span>
                           {syncReport.notRunTables > 0 && (
-                            <span className="sync-stat">未执行 {syncReport.notRunTables}</span>
+                            <span className="sync-stat">{tr("未执行", "Not run")} {syncReport.notRunTables}</span>
                           )}
                           {syncReport.cancelled && (
-                            <span className="sync-stat fail">已手动停止</span>
+                            <span className="sync-stat fail">{tr("已手动停止", "Stopped")}</span>
                           )}
                           <span className="sync-stat">
-                            合计 {syncReport.totalTables}
+                            {tr("合计", "Total")} {syncReport.totalTables}
                           </span>
                           {lastSyncConfig && (syncReport.failedTables > 0 || syncReport.notRunTables > 0) && (
                             <button
                               className="btn primary xs"
                               disabled={busy}
                               onClick={handleRetryFailedSync}
-                              title="仅针对本次失败或未执行的表重新预览并同步"
+                              title={tr("仅针对本次失败或未执行的表重新预览并同步", "Re-preview and retry only failed or unrun tables")}
                             >
                               <RefreshCw size={12} />
-                              重跑失败/未执行表 ({syncReport.failedTables + syncReport.notRunTables})
+                              {tr("重跑失败/未执行表", "Retry Failed/Unrun")} ({syncReport.failedTables + syncReport.notRunTables})
                             </button>
                           )}
                         </div>
@@ -4380,11 +4441,11 @@ export default function App() {
                         <table>
                           <thead>
                             <tr>
-                              <th>表</th>
-                              <th>状态</th>
-                              <th>同步行数</th>
-                              <th>耗时</th>
-                              <th>说明</th>
+                              <th>{tr("表", "Table")}</th>
+                              <th>{tr("状态", "Status")}</th>
+                              <th>{tr("同步行数", "Rows Synced")}</th>
+                              <th>{tr("耗时", "Duration")}</th>
+                              <th>{tr("说明", "Details")}</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -4395,17 +4456,17 @@ export default function App() {
                                   {!r.ok ? (
                                     <span className="sync-status sync-status-fail">
                                       <AlertTriangle size={11} />
-                                      失败
+                                      {tr("失败", "Failed")}
                                     </span>
                                   ) : r.message.startsWith("跳过") ? (
                                     <span className="sync-status sync-status-skip">
                                       <MinusCircle size={11} />
-                                      跳过
+                                      {tr("跳过", "Skipped")}
                                     </span>
                                   ) : (
                                     <span className="sync-status sync-status-ok">
                                       <CheckCircle2 size={11} />
-                                      成功
+                                      {tr("成功", "OK")}
                                     </span>
                                   )}
                                 </td>
@@ -4431,9 +4492,12 @@ export default function App() {
                     <section className="panel sync-report">
                       <div className="page-head">
                         <div>
-                          <h2>历史同步记录</h2>
+                          <h2>{tr("历史同步记录", "Sync History")}</h2>
                           <p className="muted">
-                            最近 {syncHistory.length} 次任务（仅保存元数据与表级汇总，不含业务行数据）。
+                            {tr(
+                              `最近 ${syncHistory.length} 次任务（仅保存元数据与表级汇总，不含业务行数据）。`,
+                              `Latest ${syncHistory.length} runs (metadata & table summaries only, no row data stored).`,
+                            )}
                           </p>
                         </div>
                         <button
@@ -4445,19 +4509,19 @@ export default function App() {
                           }}
                         >
                           <Trash2 size={13} />
-                          清空历史
+                          {tr("清空历史", "Clear History")}
                         </button>
                       </div>
                       <div className="table-wrap">
                         <table>
                           <thead>
                             <tr>
-                              <th>时间</th>
-                              <th>配置</th>
-                              <th>方向</th>
-                              <th>结果</th>
-                              <th>耗时</th>
-                              <th>操作</th>
+                              <th>{tr("时间", "Time")}</th>
+                              <th>{tr("配置", "Config")}</th>
+                              <th>{tr("方向", "Direction")}</th>
+                              <th>{tr("结果", "Result")}</th>
+                              <th>{tr("耗时", "Duration")}</th>
+                              <th>{tr("操作", "Action")}</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -4467,9 +4531,9 @@ export default function App() {
                                 <td>{item.configName}</td>
                                 <td className="muted">{item.sourceName} → {item.targetName}</td>
                                 <td>
-                                  成功 {item.report.successTables} / 失败 {item.report.failedTables}
-                                  {item.report.notRunTables > 0 ? ` / 未执行 ${item.report.notRunTables}` : ""}
-                                  {item.report.cancelled ? "（已停止）" : ""}
+                                  {tr("成功", "OK")} {item.report.successTables} / {tr("失败", "Fail")} {item.report.failedTables}
+                                  {item.report.notRunTables > 0 ? ` / ${tr("未执行", "Not run")} ${item.report.notRunTables}` : ""}
+                                  {item.report.cancelled ? tr("（已停止）", " (Stopped)") : ""}
                                 </td>
                                 <td className="mono">{item.report.durationMs} ms</td>
                                 <td>
@@ -4484,7 +4548,7 @@ export default function App() {
                                     }}
                                   >
                                     <Eye size={12} />
-                                    查看
+                                    {tr("查看", "View")}
                                   </button>
                                 </td>
                               </tr>
@@ -4598,7 +4662,7 @@ export default function App() {
                     }
                   >
                     {sqlExporting ? <Loader2 className="spin" size={15} /> : <Download size={15} />}
-                    {sqlExporting ? "导出中…" : "导出…"}
+                    {sqlExporting ? t(locale, "exporting") : t(locale, "exportStart")}
                   </button>
                 </div>
               </div>
@@ -4614,19 +4678,19 @@ export default function App() {
                 <div className="modal-header">
                   <h2>
                     <Loader2 className="spin" size={17} />
-                    正在执行同步…
+                    {tr("正在执行同步…", "Running Sync…")}
                   </h2>
                 </div>
                 <div className="modal-body">
                   <div className="sync-progress-meta">
                     <span>
-                      表 {Math.min(syncRunState.doneTables + 1, syncRunState.totalTables)}/
+                      {tr("表", "Table")} {Math.min(syncRunState.doneTables + 1, syncRunState.totalTables)}/
                       {syncRunState.totalTables}
                       {syncRunState.currentTable ? ` · ${syncRunState.currentTable}` : ""}
                     </span>
                     {syncRunState.totalSqls > 0 && (
                       <span>
-                        语句 {syncRunState.sqlIndex}/{syncRunState.totalSqls}
+                        {tr("语句", "Statement")} {syncRunState.sqlIndex}/{syncRunState.totalSqls}
                       </span>
                     )}
                   </div>
@@ -4658,7 +4722,7 @@ export default function App() {
                     ))}
                   </div>
                   <p className="modal-desc" style={{ marginTop: 10 }}>
-                    同步执行中，请勿关闭应用；点击「停止后续表」将在当前表事务提交后安全中止。
+                    {tr("同步执行中，请勿关闭应用；点击「停止后续表」将在当前表事务提交后安全中止。", 'Sync in progress — do not close the app. Clicking "Stop Remaining Tables" safely stops after the current table commits.')}
                   </p>
                 </div>
                 <div className="modal-footer">
@@ -4668,7 +4732,7 @@ export default function App() {
                     onClick={() => void handleCancelSync()}
                   >
                     <X size={14} />
-                    {syncCancelling ? "正在停止（等待当前表完成）…" : "停止后续表"}
+                    {syncCancelling ? tr("正在停止（等待当前表完成）…", "Stopping (waiting for current table)…") : tr("停止后续表", "Stop Remaining Tables")}
                   </button>
                 </div>
               </div>
@@ -4704,33 +4768,33 @@ export default function App() {
           {view === "query" && activeTab ? (
             <>
               <span className={`kind-dot kind-dot-${activeKind}`} />
-              {activeTab.cfg.name || "未命名"}
+              {activeTab.cfg.name || tr("未命名", "Untitled")}
               {activeTab.activeTable && (
                 <>
                   <span className="status-sep" />
                   <Table size={11} />
                   {activeTab.activeTable}
                   {activeTab.tableRows && (
-                    <>{` · ${activeTab.tableRows.totalRows.toLocaleString()} 行`}</>
+                    <>{` · ${activeTab.tableRows.totalRows.toLocaleString()} ${tr("行", "rows")}`}</>
                   )}
                 </>
               )}
               <span className="status-sep" />
-              {activeTab.tableList.length} 个对象
+              {tr(`${activeTab.tableList.length} 个对象`, `${activeTab.tableList.length} objects`)}
             </>
           ) : view === "sync" ? (
-            "数据同步"
+            tr("数据同步", "Data Sync")
           ) : view === "sqllog" ? (
-            `SQL 日志（${sqlLogEntries.length} 条）`
+            tr(`审计日志（${sqlLogEntries.length} 条）`, `Audit Logs (${sqlLogEntries.length})`)
           ) : (
-            `连接管理（${connections.length} 个连接）`
+            tr(`连接管理（${connections.length} 个连接）`, `Connections (${connections.length})`)
           )}
         </span>
         <span className="status-right">
           {busy ? (
             <>
               <Loader2 className="spin" size={11} />
-              执行中…
+              {t(locale, "running")}
             </>
           ) : notice ? (
             <span className={`status-notice status-${notice.kind}`}>
@@ -4738,7 +4802,7 @@ export default function App() {
             </span>
           ) : (
             <span className="status-hint">
-              F5 刷新 · ⌘W 关闭 Tab · ⌘1/2/3 切换面板
+              {t(locale, "statusShortcuts")}
             </span>
           )}
         </span>
@@ -4769,25 +4833,25 @@ export default function App() {
             }}
           >
             <div className="modal-header">
-              <h2 id="group-dialog-title"><FolderInput size={18} />{groupDialog.existing ? "批量添加连接" : "新建分组"}</h2>
-              <button type="button" className="icon-btn" aria-label="关闭分组窗口" disabled={groupSaving} onClick={() => setGroupDialog(null)}><X size={16} /></button>
+              <h2 id="group-dialog-title"><FolderInput size={18} />{groupDialog.existing ? tr("批量添加连接", "Add Connections to Group") : tr("新建分组", "New Group")}</h2>
+              <button type="button" className="icon-btn" aria-label={tr("关闭分组窗口", "Close group dialog")} disabled={groupSaving} onClick={() => setGroupDialog(null)}><X size={16} /></button>
             </div>
             <div className="modal-body">
-              <label className="field">分组名称
-                <input value={groupDialog.name} disabled={groupDialog.existing || groupSaving} maxLength={80} placeholder="例如：开发环境" onChange={(event) => { setGroupDialog({ ...groupDialog, name: event.target.value }); setGroupError(""); }} />
+              <label className="field">{tr("分组名称", "Group Name")}
+                <input value={groupDialog.name} disabled={groupDialog.existing || groupSaving} maxLength={80} placeholder={tr("例如：开发环境", "e.g. Development")} onChange={(event) => { setGroupDialog({ ...groupDialog, name: event.target.value }); setGroupError(""); }} />
               </label>
-              <p className="group-dialog-help">选择要添加的连接；已有分组的连接会移动到此组。也可以不选连接，先创建空分组。</p>
+              <p className="group-dialog-help">{tr("选择要添加的连接；已有分组的连接会移动到此组。也可以不选连接，先创建空分组。", "Select connections to assign (already grouped ones will be moved). You can also create an empty group.")}</p>
               <div className="schema-filter">
                 <Search size={14} />
-                <input aria-label="搜索待添加的连接" placeholder="搜索名称、类型或现有分组…" value={groupSearch} disabled={groupSaving} onChange={(event) => setGroupSearch(event.target.value)} />
+                <input aria-label={tr("搜索待添加的连接", "Search connections to add")} placeholder={tr("搜索名称、类型或现有分组…", "Search name, engine, or group…")} value={groupSearch} disabled={groupSaving} onChange={(event) => setGroupSearch(event.target.value)} />
               </div>
               <div className="group-selection-toolbar">
-                <span>已选 {groupSelection.size} / 可选 {connections.filter((cfg) => !groupDialog.existing || (cfg.group ?? "").trim() !== groupDialog.name).length}</span>
-                <button type="button" className="btn xs" disabled={groupSaving || groupCandidates.length === 0} onClick={() => setGroupSelection((previous) => new Set([...previous, ...groupCandidates.map((cfg) => cfg.id)]))}>全选搜索结果</button>
-                <button type="button" className="btn xs" disabled={groupSaving || groupSelection.size === 0} onClick={() => setGroupSelection(new Set())}>清空选择</button>
+                <span>{tr("已选", "Selected")} {groupSelection.size} / {tr("可选", "Available")} {connections.filter((cfg) => !groupDialog.existing || (cfg.group ?? "").trim() !== groupDialog.name).length}</span>
+                <button type="button" className="btn xs" disabled={groupSaving || groupCandidates.length === 0} onClick={() => setGroupSelection((previous) => new Set([...previous, ...groupCandidates.map((cfg) => cfg.id)]))}>{tr("全选搜索结果", "Select Filtered")}</button>
+                <button type="button" className="btn xs" disabled={groupSaving || groupSelection.size === 0} onClick={() => setGroupSelection(new Set())}>{tr("清空选择", "Clear")}</button>
               </div>
               <div className="group-connection-list">
-                {groupCandidates.length === 0 && <div className="schema-empty">没有可添加的连接，或没有匹配搜索的连接</div>}
+                {groupCandidates.length === 0 && <div className="schema-empty">{tr("没有可添加的连接，或没有匹配搜索的连接", "No eligible or matching connections")}</div>}
                 {groupCandidates.map((cfg) => (
                   <label key={cfg.id} className={`group-connection-option ${groupSelection.has(cfg.id) ? "selected" : ""}`}>
                     <input type="checkbox" checked={groupSelection.has(cfg.id)} disabled={groupSaving} onChange={(event) => {
@@ -4795,16 +4859,16 @@ export default function App() {
                       setGroupSelection((previous) => { const selected = new Set(previous); if (checked) selected.add(cfg.id); else selected.delete(cfg.id); return selected; });
                     }} />
                     <span className={`kind-dot kind-dot-${cfg.kind}`} />
-                    <span className="connection-item-text"><span className="conn-mini-name">{cfg.name || "未命名"}</span><span className="connection-item-kind">{cfg.kind} · {(cfg.group ?? "").trim() || "未分组"}</span></span>
-                    <span className="group-connection-target">{cfg.kind === "sqlite" ? cfg.database : cfg.host}</span>
+                    <span className="connection-item-text"><span className="conn-mini-name">{cfg.name || tr("未命名", "Untitled")}</span><span className="connection-item-kind">{cfg.kind} · {(cfg.group ?? "").trim() || tr("未分组", "Ungrouped")}</span></span>
+                    <span className="group-connection-target">{isLocalFileDb(cfg.kind) ? cfg.database : cfg.host}</span>
                   </label>
                 ))}
               </div>
               {groupError && <p className="group-error" role="alert">{groupError}</p>}
             </div>
             <div className="modal-footer">
-              <button type="button" className="btn" disabled={groupSaving} onClick={() => setGroupDialog(null)}>取消</button>
-              <button type="submit" className="btn primary" disabled={groupSaving || !groupDialog.name.trim() || (groupDialog.existing && groupSelection.size === 0)}>{groupSaving ? "保存中…" : groupDialog.existing ? `添加 ${groupSelection.size} 个连接` : groupSelection.size ? `创建并添加 ${groupSelection.size} 个连接` : "创建空分组"}</button>
+              <button type="button" className="btn" disabled={groupSaving} onClick={() => setGroupDialog(null)}>{t(locale, "cancel")}</button>
+              <button type="submit" className="btn primary" disabled={groupSaving || !groupDialog.name.trim() || (groupDialog.existing && groupSelection.size === 0)}>{groupSaving ? tr("保存中…", "Saving…") : groupDialog.existing ? tr(`添加 ${groupSelection.size} 个连接`, `Add ${groupSelection.size} Connections`) : groupSelection.size ? tr(`创建并添加 ${groupSelection.size} 个连接`, `Create & Add ${groupSelection.size}`) : tr("创建空分组", "Create Empty Group")}</button>
             </div>
           </form>
         </div>
@@ -4815,9 +4879,9 @@ export default function App() {
         <CreateTableModal
           cfg={activeTab.cfg}
           onClose={() => setCreateTableOpen(false)}
-          onLog={(sql, success, error) => logSql(activeTab.cfg, sql, success, undefined, undefined, error)}
+          onLog={(sql, success, error) => logSql(activeTab.cfg, sql, success, undefined, undefined, error, "ddl")}
           onCreated={async (tableName) => {
-            setNotice({ kind: "info", text: `数据表「${tableName}」已创建` });
+            setNotice({ kind: "info", text: tr(`数据表「${tableName}」已创建`, `Created table "${tableName}"`) });
             await loadWorkspaceTables(activeTab.id, activeTab.cfg);
           }}
         />
@@ -4842,7 +4906,7 @@ export default function App() {
             <div className="modal-header">
               <h2>
                 <Bookmark size={16} />
-                {saveQueryDialog.id ? "更新已保存查询" : "保存 SQL 查询"}
+                {saveQueryDialog.id ? tr("更新已保存查询", "Update Saved Query") : tr("保存 SQL 查询", "Save SQL Query")}
               </h2>
               <button className="icon-btn" onClick={() => setSaveQueryDialog(null)}>
                 <X size={16} />
@@ -4850,11 +4914,11 @@ export default function App() {
             </div>
             <div className="modal-body">
               <label className="field">
-                查询名称 *
+                {tr("查询名称 *", "Query Name *")}
                 <input
                   autoFocus
                   value={saveQueryDialog.name}
-                  placeholder="例如：每日订单汇总"
+                  placeholder={tr("例如：每日订单汇总", "e.g. Daily Orders Summary")}
                   onChange={(e) => setSaveQueryDialog({ ...saveQueryDialog, name: e.target.value })}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void handleSaveQuerySubmit();
@@ -4867,7 +4931,7 @@ export default function App() {
                   checked={saveQueryDialog.global}
                   onChange={(e) => setSaveQueryDialog({ ...saveQueryDialog, global: e.target.checked })}
                 />
-                设为全局通用查询（所有连接下均可见）
+                {tr("设为全局通用查询（所有连接下均可见）", "Make global (visible across all connections)")}
               </label>
               <pre className="structure-sql" style={{ marginTop: 10, maxHeight: 160 }}>
                 {saveQueryDialog.sql}
@@ -4875,7 +4939,7 @@ export default function App() {
             </div>
             <div className="modal-footer">
               <button className="btn" onClick={() => setSaveQueryDialog(null)}>
-                取消
+                {t(locale, "cancel")}
               </button>
               <button
                 className="btn primary"
@@ -4883,7 +4947,7 @@ export default function App() {
                 onClick={() => void handleSaveQuerySubmit()}
               >
                 <Save size={14} />
-                保存
+                {tr("保存", "Save")}
               </button>
             </div>
           </div>
@@ -4897,7 +4961,7 @@ export default function App() {
             <div className="modal-header">
               <h2>
                 <FolderPlus size={16} />
-                新建数据库 · {activeTab.cfg.name}
+                {tr("新建数据库", "Create Database")} · {activeTab.cfg.name}
               </h2>
               <button className="icon-btn" disabled={busy} onClick={() => setCreateDbDialog(null)}>
                 <X size={16} />
@@ -4905,25 +4969,25 @@ export default function App() {
             </div>
             <div className="modal-body">
               <label className="field">
-                数据库名称 *
+                {tr("数据库名称 *", "Database Name *")}
                 <input
                   autoFocus
                   value={createDbDialog.name}
-                  placeholder="例如：app_analytics"
+                  placeholder={tr("例如：app_analytics", "e.g. app_analytics")}
                   onChange={(e) => setCreateDbDialog({ ...createDbDialog, name: e.target.value })}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void handleCreateDatabaseSubmit();
                   }}
                 />
               </label>
-              {activeKind === "mysql" && (
+              {isMysqlCompatible(activeKind) && (
                 <label className="field" style={{ marginTop: 10 }}>
-                  默认字符集
+                  {tr("默认字符集", "Default Charset")}
                   <select
                     value={createDbDialog.charset}
                     onChange={(e) => setCreateDbDialog({ ...createDbDialog, charset: e.target.value })}
                   >
-                    <option value="utf8mb4">utf8mb4（推荐）</option>
+                    <option value="utf8mb4">{tr("utf8mb4（推荐）", "utf8mb4 (Recommended)")}</option>
                     <option value="utf8">utf8</option>
                     <option value="latin1">latin1</option>
                   </select>
@@ -4932,7 +4996,7 @@ export default function App() {
             </div>
             <div className="modal-footer">
               <button className="btn" disabled={busy} onClick={() => setCreateDbDialog(null)}>
-                取消
+                {t(locale, "cancel")}
               </button>
               <button
                 className="btn primary"
@@ -4940,7 +5004,7 @@ export default function App() {
                 onClick={() => void handleCreateDatabaseSubmit()}
               >
                 <Plus size={14} />
-                {busy ? "创建中…" : "确认创建"}
+                {busy ? tr("创建中…", "Creating…") : tr("确认创建", "Create")}
               </button>
             </div>
           </div>
@@ -4969,7 +5033,7 @@ export default function App() {
             }}
           >
             <Table size={13} />
-            打开表（查看数据）
+            {tr("打开表（查看数据）", "Open Table (Browse Data)")}
           </button>
           <button
             onClick={() => {
@@ -4984,7 +5048,7 @@ export default function App() {
             }}
           >
             <Columns size={13} />
-            设计表（表结构）
+            {tr("设计表（表结构）", "Design Table (Schema)")}
           </button>
           {activeKind !== "redis" && (
             <>
@@ -5001,27 +5065,30 @@ export default function App() {
                 }}
               >
                 <Code2 size={13} />
-                查看 DDL
+                {tr("查看 DDL", "View DDL")}
               </button>
               <button
                 onClick={() => {
                   const { table } = ctxMenu;
                   setCtxMenu(null);
                   const base = tableBaseName(table);
-                  const quickSql = `SELECT * FROM ${quoteIdent(activeKind, base)} LIMIT 100;`;
-                  addQuerySubTab(activeTab.id, `查询: ${base}`, quickSql);
+                  const quickSql =
+                    activeKind === "mongodb"
+                      ? `db.${base}.find({})`
+                      : `SELECT * FROM ${quoteIdent(activeKind, base)} LIMIT 100;`;
+                  addQuerySubTab(activeTab.id, `${tr("查询", "Query")}: ${base}`, quickSql);
                   setView("query");
                   void runSqlInTab(activeTab.id, quickSql);
                 }}
               >
                 <Play size={13} />
-                快速查询 (LIMIT 100)
+                {tr("快速查询 (LIMIT 100)", "Quick Query (LIMIT 100)")}
               </button>
             </>
           )}
           <div className="ctx-sep" />
           <button
-            disabled={activeKind === "redis"}
+            disabled={!supportsRelationalEdit(activeKind)}
             onClick={() => {
               const { table } = ctxMenu;
               setCtxMenu(null);
@@ -5029,7 +5096,7 @@ export default function App() {
             }}
           >
             <Download size={13} />
-            导出 SQL…
+            {tr("导出 SQL…", "Export SQL…")}
           </button>
           <button
             disabled={activeKind === "redis"}
@@ -5040,9 +5107,9 @@ export default function App() {
             }}
           >
             <Download size={13} />
-            导出 CSV…
+            {tr("导出 CSV…", "Export CSV…")}
           </button>
-          {activeKind !== "redis" && !activeTab.cfg.readOnly && (
+          {supportsRelationalEdit(activeKind) && !activeTab.cfg.readOnly && (
             <>
               <div className="ctx-sep" />
               <button
@@ -5053,7 +5120,7 @@ export default function App() {
                 }}
               >
                 <Pencil size={13} />
-                重命名表…
+                {tr("重命名表…", "Rename Table…")}
               </button>
               <button
                 onClick={() => {
@@ -5063,7 +5130,7 @@ export default function App() {
                 }}
               >
                 <MinusCircle size={13} />
-                清空表 (Truncate)…
+                {tr("清空表 (Truncate)…", "Truncate Table…")}
               </button>
               <button
                 className="danger"
@@ -5074,7 +5141,7 @@ export default function App() {
                 }}
               >
                 <Trash2 size={13} />
-                删除表 (Drop)…
+                {tr("删除表 (Drop)…", "Drop Table…")}
               </button>
             </>
           )}
@@ -5084,11 +5151,11 @@ export default function App() {
               const { table } = ctxMenu;
               setCtxMenu(null);
               void navigator.clipboard.writeText(table);
-              setNotice({ kind: "info", text: `已复制表名「${table}」` });
+              setNotice({ kind: "info", text: tr(`已复制表名「${table}」`, `Copied table name "${table}"`) });
             }}
           >
             <Copy size={13} />
-            复制表名
+            {tr("复制表名", "Copy Table Name")}
           </button>
         </div>
       )}
@@ -5108,14 +5175,14 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="ctx-title">
-                「{cfg.name || "未命名"}」移动到分组
+                {tr(`「${cfg.name || "未命名"}」移动到分组`, `Move "${cfg.name || "Untitled"}" to group`)}
               </div>
               {groupMenu.creating ? (
                 <div className="ctx-new-group">
                   <input
                     autoFocus
                     value={newGroupName}
-                    placeholder="分组名，回车确认"
+                    placeholder={tr("分组名，回车确认", "Group name, press Enter")}
                     onChange={(e) => setNewGroupName(e.target.value)}
                     onKeyDown={(e) => {
                       e.stopPropagation();
@@ -5141,7 +5208,7 @@ export default function App() {
                   {current && (
                     <button onClick={() => handleMoveToGroup(cfg.id, "")}>
                       <FolderOpen size={13} />
-                      移出分组
+                      {tr("移出分组", "Remove from Group")}
                     </button>
                   )}
                   <div className="ctx-sep" />
@@ -5152,7 +5219,7 @@ export default function App() {
                     }}
                   >
                     <Copy size={13} />
-                    复制连接
+                    {t(locale, "duplicateConn")}
                   </button>
                   <button
                     onClick={() =>
@@ -5160,7 +5227,7 @@ export default function App() {
                     }
                   >
                     <Plus size={13} />
-                    新建分组…
+                    {tr("新建分组…", "New Group…")}
                   </button>
                 </>
               )}

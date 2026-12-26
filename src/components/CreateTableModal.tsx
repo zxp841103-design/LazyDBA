@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useLocale } from "../i18n/context";
 import { backend } from "../services/backend";
 import { isMysqlCompatible, type ConnectionConfig, type DbKind } from "../types/connection";
 import { quoteIdent } from "../utils/sqlFormat";
@@ -124,7 +125,7 @@ const COMMON_TYPES: Record<DbKind, string[]> = {
   ],
 };
 
-function defaultColumnsFor(kind: DbKind): NewColDraft[] {
+function defaultColumnsFor(kind: DbKind, tr: (zh: string, en: string) => string): NewColDraft[] {
   return [
     {
       id: crypto.randomUUID(),
@@ -134,7 +135,7 @@ function defaultColumnsFor(kind: DbKind): NewColDraft[] {
       isPrimaryKey: true,
       autoIncrement: true,
       defaultValue: "",
-      comment: "主键 ID",
+      comment: tr("主键 ID", "Primary Key ID"),
     },
     {
       id: crypto.randomUUID(),
@@ -144,7 +145,7 @@ function defaultColumnsFor(kind: DbKind): NewColDraft[] {
       isPrimaryKey: false,
       autoIncrement: false,
       defaultValue: "CURRENT_TIMESTAMP",
-      comment: "创建时间",
+      comment: tr("创建时间", "Created at"),
     },
   ];
 }
@@ -155,18 +156,45 @@ function buildCreateTableSql(
   tableComment: string,
   engine: string,
   cols: NewColDraft[],
+  tr: (zh: string, en: string) => string,
+  locale: string,
 ): { sql: string; error: string } {
   const name = tableName.trim();
-  if (!name) return { sql: "", error: "请输入表名" };
-  if (/[;`"']/.test(name)) return { sql: "", error: "表名不能包含分号或引号" };
-  if (cols.length === 0) return { sql: "", error: "至少需要定义一个字段" };
+  if (!name) return { sql: "", error: tr("请输入表名", "Please enter a table name") };
+  if (/[;`"']/.test(name)) {
+    return {
+      sql: "",
+      error: tr("表名不能包含分号或引号", "Table name cannot contain semicolons or quotes"),
+    };
+  }
+  if (cols.length === 0) {
+    return { sql: "", error: tr("至少需要定义一个字段", "At least one column is required") };
+  }
 
   const seen = new Set<string>();
   for (const col of cols) {
-    if (!col.name.trim()) return { sql: "", error: "存在未填写名称的字段" };
-    if (!col.dataType.trim()) return { sql: "", error: `字段「${col.name}」未指定数据类型` };
+    if (!col.name.trim()) {
+      return { sql: "", error: tr("存在未填写名称的字段", "One or more columns have no name") };
+    }
+    if (!col.dataType.trim()) {
+      return {
+        sql: "",
+        error:
+          locale === "en"
+            ? `Column "${col.name}" has no data type`
+            : `字段「${col.name}」未指定数据类型`,
+      };
+    }
     const key = cfg.kind === "postgres" ? col.name.trim() : col.name.trim().toLowerCase();
-    if (seen.has(key)) return { sql: "", error: `字段名称重复：${col.name}` };
+    if (seen.has(key)) {
+      return {
+        sql: "",
+        error:
+          locale === "en"
+            ? `Duplicate column name: ${col.name}`
+            : `字段名称重复：${col.name}`,
+      };
+    }
     seen.add(key);
   }
 
@@ -237,17 +265,18 @@ export default function CreateTableModal({
   onCreated,
   onLog,
 }: CreateTableModalProps) {
+  const { tr, locale } = useLocale();
   const [tableName, setTableName] = useState("");
   const [tableComment, setTableComment] = useState("");
   const [engine, setEngine] = useState("InnoDB");
-  const [columns, setColumns] = useState<NewColDraft[]>(() => defaultColumnsFor(cfg.kind));
+  const [columns, setColumns] = useState<NewColDraft[]>(() => defaultColumnsFor(cfg.kind, tr));
   const [showSql, setShowSql] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
 
   const { sql, error: validationError } = useMemo(
-    () => buildCreateTableSql(cfg, tableName, tableComment, engine, columns),
-    [cfg, tableName, tableComment, engine, columns],
+    () => buildCreateTableSql(cfg, tableName, tableComment, engine, columns, tr, locale),
+    [cfg, tableName, tableComment, engine, columns, tr, locale],
   );
 
   function addColumn() {
@@ -320,7 +349,7 @@ export default function CreateTableModal({
         <div className="modal-header">
           <h2>
             <Table size={17} />
-            新建表 · {cfg.database || cfg.name}
+            {tr("新建表", "Create Table")} · {cfg.database || cfg.name}
           </h2>
           <button className="icon-btn" disabled={submitting} onClick={onClose}>
             <X size={16} />
@@ -330,7 +359,7 @@ export default function CreateTableModal({
         <div className="modal-body">
           <div className="create-table-meta">
             <label className="field">
-              表名 *
+              {tr("表名 *", "Table Name *")}
               <input
                 autoFocus
                 value={tableName}
@@ -338,13 +367,13 @@ export default function CreateTableModal({
                   setTableName(e.target.value);
                   setSubmitError("");
                 }}
-                placeholder="例如：users、order_items"
+                placeholder={tr("例如：users、order_items", "e.g., users, order_items")}
               />
             </label>
             {cfg.kind === "mysql" && (
               <>
                 <label className="field">
-                  存储引擎
+                  {tr("存储引擎", "Storage Engine")}
                   <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                     <option value="InnoDB">InnoDB</option>
                     <option value="MyISAM">MyISAM</option>
@@ -352,11 +381,11 @@ export default function CreateTableModal({
                   </select>
                 </label>
                 <label className="field">
-                  表注释
+                  {tr("表注释", "Table Comment")}
                   <input
                     value={tableComment}
                     onChange={(e) => setTableComment(e.target.value)}
-                    placeholder="可选"
+                    placeholder={tr("可选", "Optional")}
                   />
                 </label>
               </>
@@ -368,14 +397,14 @@ export default function CreateTableModal({
               className={`btn xs ${!showSql ? "primary" : ""}`}
               onClick={() => setShowSql(false)}
             >
-              字段设计 ({columns.length})
+              {tr("字段设计", "Columns")} ({columns.length})
             </button>
             <button
               className={`btn xs ${showSql ? "primary" : ""}`}
               onClick={() => setShowSql(true)}
             >
               <Code2 size={12} />
-              SQL 预览
+              {tr("SQL 预览", "SQL Preview")}
             </button>
             {!showSql && (
               <button
@@ -385,7 +414,7 @@ export default function CreateTableModal({
                 disabled={submitting}
               >
                 <Plus size={12} />
-                添加字段
+                {tr("添加字段", "Add Column")}
               </button>
             )}
           </div>
@@ -400,17 +429,17 @@ export default function CreateTableModal({
               <table className="info-table structure-table">
                 <thead>
                   <tr>
-                    <th style={{ width: 52 }}>顺序</th>
-                    <th>字段名</th>
-                    <th>类型</th>
-                    <th style={{ width: 50, textAlign: "center" }} title="主键">
+                    <th style={{ width: 52 }}>{tr("顺序", "Order")}</th>
+                    <th>{tr("字段名", "Column Name")}</th>
+                    <th>{tr("类型", "Data Type")}</th>
+                    <th style={{ width: 50, textAlign: "center" }} title={tr("主键", "Primary Key")}>
                       <Key size={12} />
                     </th>
-                    <th style={{ width: 56, textAlign: "center" }}>自增</th>
-                    <th style={{ width: 50, textAlign: "center" }}>可空</th>
-                    <th>默认值</th>
-                    {cfg.kind === "mysql" && <th>注释</th>}
-                    <th style={{ width: 42 }}>操作</th>
+                    <th style={{ width: 56, textAlign: "center" }}>{tr("自增", "Auto Inc")}</th>
+                    <th style={{ width: 50, textAlign: "center" }}>{tr("可空", "Nullable")}</th>
+                    <th>{tr("默认值", "Default")}</th>
+                    {cfg.kind === "mysql" && <th>{tr("注释", "Comment")}</th>}
+                    <th style={{ width: 42 }}>{tr("操作", "Actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -422,7 +451,7 @@ export default function CreateTableModal({
                             className="icon-btn"
                             disabled={idx === 0}
                             onClick={() => moveCol(idx, -1)}
-                            title="上移"
+                            title={tr("上移", "Move Up")}
                           >
                             <ArrowUp size={12} />
                           </button>
@@ -430,7 +459,7 @@ export default function CreateTableModal({
                             className="icon-btn"
                             disabled={idx === columns.length - 1}
                             onClick={() => moveCol(idx, 1)}
-                            title="下移"
+                            title={tr("下移", "Move Down")}
                           >
                             <ArrowDown size={12} />
                           </button>
@@ -440,7 +469,7 @@ export default function CreateTableModal({
                         <input
                           className="edit-input"
                           value={col.name}
-                          placeholder="列名"
+                          placeholder={tr("列名", "Column name")}
                           onChange={(e) => updateCol(col.id, { name: e.target.value })}
                         />
                       </td>
@@ -449,7 +478,7 @@ export default function CreateTableModal({
                           className="edit-input"
                           list="create-table-type-hints"
                           value={col.dataType}
-                          placeholder="类型"
+                          placeholder={tr("类型", "Type")}
                           onChange={(e) => updateCol(col.id, { dataType: e.target.value })}
                         />
                       </td>
@@ -479,7 +508,7 @@ export default function CreateTableModal({
                         <input
                           className="edit-input"
                           value={col.defaultValue}
-                          placeholder="如 0、'abc'"
+                          placeholder={tr("如 0、'abc'", "e.g., 0, 'abc'")}
                           onChange={(e) => updateCol(col.id, { defaultValue: e.target.value })}
                         />
                       </td>
@@ -488,7 +517,7 @@ export default function CreateTableModal({
                           <input
                             className="edit-input"
                             value={col.comment}
-                            placeholder="说明"
+                            placeholder={tr("说明", "Comment")}
                             onChange={(e) => updateCol(col.id, { comment: e.target.value })}
                           />
                         </td>
@@ -497,7 +526,7 @@ export default function CreateTableModal({
                         <button
                           className="icon-btn danger"
                           disabled={columns.length <= 1}
-                          title="删除字段"
+                          title={tr("删除字段", "Delete column")}
                           onClick={() => setColumns((prev) => prev.filter((item) => item.id !== col.id))}
                         >
                           <Trash2 size={13} />
@@ -524,7 +553,7 @@ export default function CreateTableModal({
 
         <div className="modal-footer">
           <button className="btn" disabled={submitting} onClick={onClose}>
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             className="btn primary"
@@ -532,7 +561,7 @@ export default function CreateTableModal({
             onClick={() => void handleCreate()}
           >
             <Check size={14} />
-            {submitting ? "创建中…" : "确认创建"}
+            {submitting ? tr("创建中…", "Creating…") : tr("确认创建", "Create Table")}
           </button>
         </div>
       </div>

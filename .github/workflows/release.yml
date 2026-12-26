@@ -61,6 +61,16 @@ jobs:
           releaseBody: |
             Download the installer for your platform (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`).
 
+            ### CLI One-Line Install (macOS & Ubuntu)
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/zxp841103-design/LazyDBA/main/scripts/install.sh | bash
+            ```
+            - **macOS (Homebrew Cask)**:
+              ```bash
+              brew tap zxp841103-design/lazydba https://github.com/zxp841103-design/LazyDBA
+              brew install --cask lazydba
+              ```
+
             ### First-Launch Note (Unsigned Community Builds)
             - **macOS**: If Gatekeeper warns that the app is from an unidentified developer, run `xattr -cr "/Applications/LazyDBA.app"` in Terminal or allow it in **System Settings → Privacy & Security**.
             - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
@@ -74,8 +84,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p checksums
-          find src-tauri/target -type f \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} + \
-            | sed 's|.*/||' > "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" || true
+          find src-tauri/target -type f -path "*/bundle/*" \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} + \
+            | sed -E 's|^([0-9a-fA-F]+[[:space:]]+).*/|\1|' > "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" || true
 
       - name: Generate SHA-256 Checksums (Windows)
         if: runner.os == 'Windows'
@@ -93,3 +103,38 @@ jobs:
           name: SHA256SUMS-${{ matrix.artifact_name }}
           path: checksums/SHA256SUMS-*.txt
           if-no-files-found: ignore
+
+  publish-checksums:
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Checksums Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: SHA256SUMS-*
+          path: checksums
+          merge-multiple: true
+
+      - name: Upload SHA256SUMS to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          files=(checksums/SHA256SUMS-*.txt)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No checksum files found; skipping upload."
+            exit 0
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+            TAG="v${VERSION}"
+          fi
+
+          gh release upload "${TAG}" "${files[@]}" --clobber

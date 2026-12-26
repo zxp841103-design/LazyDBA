@@ -1,6 +1,7 @@
 // 单元格详情查看 / 编辑弹窗（对标 Navicat 备注 / JSON 查看器）
 import { useEffect, useState } from "react";
 import { Check, Code2, Copy, FileText, X } from "lucide-react";
+import { useLocale } from "../i18n/context";
 import { tryFormatJson } from "../utils/sqlFormat";
 
 interface CellViewerModalProps {
@@ -18,6 +19,7 @@ export default function CellViewerModal({
   onSave,
   onClose,
 }: CellViewerModalProps) {
+  const { tr, locale } = useLocale();
   const isNullInit = value === null || value === undefined;
   const rawTextInit = isNullInit
     ? ""
@@ -78,11 +80,13 @@ export default function CellViewerModal({
             {isNull && <span className="badge-muted">NULL</span>}
             {!isNull && (
               <span className="badge-muted">
-                {text.length.toLocaleString()} 字符
+                {locale === "en"
+                  ? `${text.length.toLocaleString()} ${text.length === 1 ? "char" : "chars"}`
+                  : `${text.length.toLocaleString()} 字符`}
               </span>
             )}
           </h2>
-          <button className="icon-btn" onClick={onClose} aria-label="关闭">
+          <button className="icon-btn" onClick={onClose} aria-label={tr("关闭", "Close")}>
             <X size={16} />
           </button>
         </div>
@@ -95,13 +99,13 @@ export default function CellViewerModal({
                 onClick={() => setPrettyMode((v) => !v)}
               >
                 <Code2 size={12} />
-                {prettyMode ? "已格式化 JSON" : "格式化 JSON"}
+                {prettyMode ? tr("已格式化 JSON", "Formatted JSON") : tr("格式化 JSON", "Format JSON")}
               </button>
             )}
             {editable && currentPretty && !isNull && (
               <button className="btn xs" onClick={handleFormatInEditor}>
                 <Code2 size={12} />
-                美化 JSON
+                {tr("美化 JSON", "Beautify JSON")}
               </button>
             )}
             {editable && (
@@ -111,7 +115,7 @@ export default function CellViewerModal({
                   checked={isNull}
                   onChange={(e) => setIsNull(e.target.checked)}
                 />
-                设为 NULL
+                {tr("设为 NULL", "Set as NULL")}
               </label>
             )}
             <button
@@ -120,7 +124,7 @@ export default function CellViewerModal({
               onClick={() => void handleCopy()}
             >
               {copied ? <Check size={12} /> : <Copy size={12} />}
-              {copied ? "已复制" : "复制内容"}
+              {copied ? tr("已复制", "Copied") : tr("复制内容", "Copy content")}
             </button>
           </div>
 
@@ -128,7 +132,7 @@ export default function CellViewerModal({
             <textarea
               className="cell-viewer-textarea mono"
               value={isNull ? "" : text}
-              placeholder={isNull ? "NULL" : "输入字段值…"}
+              placeholder={isNull ? "NULL" : tr("输入字段值…", "Enter field value…")}
               disabled={isNull}
               spellCheck={false}
               onChange={(e) => setText(e.target.value)}
@@ -140,7 +144,7 @@ export default function CellViewerModal({
 
         <div className="modal-footer">
           <button className="btn" onClick={onClose}>
-            {editable ? "取消" : "关闭"}
+            {editable ? tr("取消", "Cancel") : tr("关闭", "Close")}
           </button>
           {editable && onSave && (
             <button
@@ -151,7 +155,7 @@ export default function CellViewerModal({
               }}
             >
               <Check size={14} />
-              应用到草稿
+              {tr("应用到草稿", "Apply to draft")}
             </button>
           )}
         </div>

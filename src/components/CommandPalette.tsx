@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { ConnectionConfig } from "../types/connection";
 import type { TableInfo } from "../services/backend";
+import { useLocale } from "../i18n/context";
 
 export interface PaletteItem {
   id: string;
@@ -45,6 +46,7 @@ export default function CommandPalette({
   onSwitchView,
   onToggleTheme,
 }: Props) {
+  const { tr, locale } = useLocale();
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -61,47 +63,54 @@ export default function CommandPalette({
     const all: PaletteItem[] = [
       {
         id: "act:theme",
-        group: "快捷操作",
-        label: theme === "dark" ? "切换到浅色主题 (Light)" : "切换到深色主题 (Dark)",
-        hint: "主题",
+        group: tr("快捷操作", "Quick Actions"),
+        label:
+          theme === "dark"
+            ? tr("切换到浅色主题 (Light)", "Switch to Light Theme")
+            : tr("切换到深色主题 (Dark)", "Switch to Dark Theme"),
+        hint: tr("主题", "Theme"),
         kind: "action",
         onSelect: onToggleTheme,
       },
       {
         id: "act:connections",
-        group: "快捷操作",
-        label: "前往连接管理",
-        hint: "视图",
+        group: tr("快捷操作", "Quick Actions"),
+        label: tr("前往连接管理", "Go to Connections"),
+        hint: tr("视图", "View"),
         kind: "action",
         onSelect: () => onSwitchView("connections"),
       },
       {
         id: "act:sync",
-        group: "快捷操作",
-        label: "前往跨库数据同步",
-        hint: "视图",
+        group: tr("快捷操作", "Quick Actions"),
+        label: tr("前往跨库数据同步", "Go to Data Sync"),
+        hint: tr("视图", "View"),
         kind: "action",
         onSelect: () => onSwitchView("sync"),
       },
       {
         id: "act:sqllog",
-        group: "快捷操作",
-        label: "前往 SQL 执行日志",
-        hint: "视图",
+        group: tr("快捷操作", "Quick Actions"),
+        label: tr("前往 SQL 执行日志", "Go to SQL Execution Log"),
+        hint: tr("视图", "View"),
         kind: "action",
         onSelect: () => onSwitchView("sqllog"),
       },
       ...connections.map((cfg): PaletteItem => ({
         id: `conn:${cfg.id}`,
-        group: "连接",
+        group: tr("连接", "Connections"),
         label: cfg.name || cfg.host || cfg.database || cfg.kind,
-        hint: `${cfg.kind.toUpperCase()}${cfg.env ? ` · ${cfg.env.toUpperCase()}` : ""}${cfg.readOnly ? " · 只读" : ""}`,
+        hint: `${cfg.kind.toUpperCase()}${cfg.env ? ` · ${cfg.env.toUpperCase()}` : ""}${cfg.readOnly ? tr(" · 只读", " · Read-only") : ""}`,
         kind: "conn",
         onSelect: () => onOpenConnection(cfg),
       })),
       ...activeTables.map((t): PaletteItem => ({
         id: `tbl:${t.name}`,
-        group: activeConnName ? `当前对象 · ${activeConnName}` : "当前对象",
+        group: activeConnName
+          ? locale === "en"
+            ? `Current Objects · ${activeConnName}`
+            : `当前对象 · ${activeConnName}`
+          : tr("当前对象", "Current Objects"),
         label: t.name,
         hint: t.tableType,
         kind: "table",
@@ -114,7 +123,7 @@ export default function CommandPalette({
     return all
       .filter((it) => `${it.label} ${it.hint ?? ""} ${it.group}`.toLowerCase().includes(q))
       .slice(0, 40);
-  }, [connections, activeTables, activeConnName, theme, query]);
+  }, [connections, activeTables, activeConnName, theme, query, locale, tr]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -134,7 +143,7 @@ export default function CommandPalette({
         className="cmd-palette"
         role="dialog"
         aria-modal="true"
-        aria-label="全局命令面板"
+        aria-label={tr("全局命令面板", "Command Palette")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="cmd-palette-head">
@@ -142,7 +151,10 @@ export default function CommandPalette({
           <input
             ref={inputRef}
             className="cmd-palette-input"
-            placeholder="搜索连接、当前库表/Key、视图或切换主题…（↑↓ 选择，Enter 跳转，Esc 关闭）"
+            placeholder={tr(
+              "搜索连接、当前库表/Key、视图或切换主题…（↑↓ 选择，Enter 跳转，Esc 关闭）",
+              "Search connections, tables/keys, views, or theme… (↑↓ navigate, Enter select, Esc close)",
+            )}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -165,7 +177,7 @@ export default function CommandPalette({
         </div>
         <div className="cmd-palette-list">
           {items.length === 0 ? (
-            <div className="cmd-palette-empty">未找到匹配项</div>
+            <div className="cmd-palette-empty">{tr("未找到匹配项", "No matching items")}</div>
           ) : (
             items.map((item, idx) => (
               <button

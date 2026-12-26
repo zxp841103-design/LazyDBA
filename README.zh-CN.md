@@ -50,6 +50,41 @@
 
 ---
 
+## 安装方式
+
+### 命令行一键安装（macOS & Ubuntu）
+
+#### 一键安装脚本（macOS & Ubuntu / Debian）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zxp841103-design/LazyDBA/main/scripts/install.sh | bash
+```
+
+- 自动检测操作系统（`macOS` / `Linux`）与 CPU 架构（`arm64` / `x64`），在 Release 附带 `SHA256SUMS-*.txt` 时自动校验完整性，完成原生安装（macOS 挂载 `.dmg` 并自动清理未签名隔离属性；Ubuntu/Debian 优先通过 `apt-get` 安装 `.deb` 并自动补齐 WebKitGTK 运行时依赖，否则自动回退至 `.AppImage`）。
+- 支持的命令行参数（通过 `| bash -s -- <参数>` 传入）：
+  - `--version vX.Y.Z` — 指定安装某个 GitHub Release 版本
+  - `--appimage` — Linux 下强制安装 `.AppImage` 至 `~/.local/bin/lazydba`
+  - `--dry-run` — 仅预览安装步骤，不下载或修改系统
+  - `--uninstall` — 卸载 LazyDBA
+
+#### macOS（Homebrew Cask）
+
+```bash
+brew tap zxp841103-design/lazydba https://github.com/zxp841103-design/LazyDBA
+brew install --cask lazydba
+```
+
+#### Ubuntu / Debian（通过 `apt` 安装 `.deb`）
+
+从 [GitHub Releases](https://github.com/zxp841103-design/LazyDBA/releases) 下载对应架构的 `.deb` 包，并使用 `apt-get` 安装以自动补齐 WebKitGTK 运行时依赖：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ./LazyDBA_<version>_amd64.deb
+```
+
+---
+
 ## 快速开始
 
 ### 前置依赖
@@ -93,7 +128,10 @@ npm run tauri build
 
 ## 文档与社区
 
-- [架构设计](docs/architecture.md) · [路线图](docs/ROADMAP.md)
+- [核心功能与安全边界](docs/features.md)
+- [系统架构与接口契约](docs/architecture.md)
+- [开发指南与工程约定](docs/development.md)
+- [路线图](docs/ROADMAP.zh-CN.md)
 - [参与贡献](CONTRIBUTING.md)
 - [安全策略](SECURITY.md)
 - [更新日志](CHANGELOG.md)

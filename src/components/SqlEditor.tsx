@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { backend } from "../services/backend";
 import type { DbKind } from "../types/connection";
 import type { Locale } from "../i18n";
+import { useLocale } from "../i18n/context";
 
 interface SqlSyntaxIssue {
   message: string;
@@ -159,8 +160,10 @@ export default function SqlEditor({
   kind,
   tables = [],
   columns = [],
-  locale = "zh",
+  locale: localeProp,
 }: SqlEditorProps) {
+  const { locale: ctxLocale } = useLocale();
+  const activeLocale = localeProp ?? ctxLocale;
   const [issues, setIssues] = useState<SqlSyntaxIssue[] | null>(null);
   const [checking, setChecking] = useState(false);
   const lastChecked = useRef<string | null>(null);
@@ -328,7 +331,7 @@ export default function SqlEditor({
   }
 
   const issue = issues?.[0];
-  const isEn = locale === "en";
+  const isEn = activeLocale === "en";
 
   return (
     <div className="sql-editor-wrap">

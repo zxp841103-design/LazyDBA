@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { QueryResult } from "../services/backend";
 import type { DbKind } from "../types/connection";
+import { useLocale } from "../i18n/context";
 import {
   rowsToCsvText,
   rowsToInsertSql,
@@ -39,6 +40,7 @@ export default function QueryResultGrid({
   defaultTableName,
   onNotice,
 }: QueryResultGridProps) {
+  const { tr, locale } = useLocale();
   const [filter, setFilter] = useState("");
   const [inspectCell, setInspectCell] = useState<{ title: string; value: unknown } | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; row: Record<string, unknown>; col: string } | null>(null);
@@ -71,9 +73,9 @@ export default function QueryResultGrid({
   async function copyText(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text);
-      onNotice?.("info", `已复制${label}`);
+      onNotice?.("info", locale === "en" ? `Copied ${label}` : `已复制${label}`);
     } catch {
-      onNotice?.("error", "无法写入剪贴板");
+      onNotice?.("error", tr("无法写入剪贴板", "Failed to write to clipboard"));
     }
   }
 
@@ -82,19 +84,40 @@ export default function QueryResultGrid({
       const base = defaultTableName || "query_result";
       if (format === "csv") {
         const csv = rowsToCsvText(result.columns, filteredRows);
-        const saved = await saveTextFile(`${base}.csv`, "CSV 文件", ["csv"], csv);
-        if (saved) onNotice?.("info", `已导出 ${filteredRows.length} 行结果到 CSV`);
+        const saved = await saveTextFile(`${base}.csv`, tr("CSV 文件", "CSV File"), ["csv"], csv);
+        if (saved) {
+          onNotice?.(
+            "info",
+            locale === "en"
+              ? `Exported ${filteredRows.length} rows to CSV`
+              : `已导出 ${filteredRows.length} 行结果到 CSV`,
+          );
+        }
       } else if (format === "json") {
         const json = JSON.stringify(filteredRows, null, 2);
-        const saved = await saveTextFile(`${base}.json`, "JSON 文件", ["json"], json);
-        if (saved) onNotice?.("info", `已导出 ${filteredRows.length} 行结果到 JSON`);
+        const saved = await saveTextFile(`${base}.json`, tr("JSON 文件", "JSON File"), ["json"], json);
+        if (saved) {
+          onNotice?.(
+            "info",
+            locale === "en"
+              ? `Exported ${filteredRows.length} rows to JSON`
+              : `已导出 ${filteredRows.length} 行结果到 JSON`,
+          );
+        }
       } else {
         const sql = rowsToInsertSql(kind, base, result.columns, filteredRows);
-        const saved = await saveTextFile(`${base}-insert.sql`, "SQL 脚本", ["sql"], sql);
-        if (saved) onNotice?.("info", `已导出 ${filteredRows.length} 条 INSERT SQL`);
+        const saved = await saveTextFile(`${base}-insert.sql`, tr("SQL 脚本", "SQL Script"), ["sql"], sql);
+        if (saved) {
+          onNotice?.(
+            "info",
+            locale === "en"
+              ? `Exported ${filteredRows.length} INSERT SQL statements`
+              : `已导出 ${filteredRows.length} 条 INSERT SQL`,
+          );
+        }
       }
     } catch (e) {
-      onNotice?.("error", `导出失败：${e}`);
+      onNotice?.("error", locale === "en" ? `Export failed: ${e}` : `导出失败：${e}`);
     }
   }
 
@@ -103,9 +126,9 @@ export default function QueryResultGrid({
       <div className="sql-result-meta">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <CheckCircle2 size={13} />
-          {result.rowCount.toLocaleString()} 行
-          {filter.trim() ? `（筛选显示 ${filteredRows.length.toLocaleString()} 行）` : ""}
-          ，耗时 {result.durationMs} ms
+          {locale === "en"
+            ? `${result.rowCount.toLocaleString()} ${result.rowCount === 1 ? "row" : "rows"}${filter.trim() ? ` (${filteredRows.length.toLocaleString()} shown)` : ""}, ${result.durationMs} ms`
+            : `${result.rowCount.toLocaleString()} 行${filter.trim() ? `（筛选显示 ${filteredRows.length.toLocaleString()} 行）` : ""}，耗时 ${result.durationMs} ms`}
         </span>
 
         {result.rows.length > 0 && (
@@ -115,7 +138,7 @@ export default function QueryResultGrid({
               <input
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="结果内搜索…"
+                placeholder={tr("结果内搜索…", "Search results…")}
               />
               {filter && (
                 <button className="icon-btn" onClick={() => setFilter("")}>
@@ -125,15 +148,15 @@ export default function QueryResultGrid({
             </div>
             <button
               className="btn xs"
-              title="复制当前结果集为 JSON"
+              title={tr("复制当前结果集为 JSON", "Copy current results as JSON")}
               onClick={() => {
-                void copyText(JSON.stringify(filteredRows, null, 2), "结果 JSON");
+                void copyText(JSON.stringify(filteredRows, null, 2), tr("结果 JSON", "result JSON"));
                 setCopiedFlag(true);
                 setTimeout(() => setCopiedFlag(false), 1400);
               }}
             >
               {copiedFlag ? <Check size={12} /> : <Copy size={12} />}
-              复制 JSON
+              {tr("复制 JSON", "Copy JSON")}
             </button>
             <button className="btn xs" onClick={() => void exportResult("csv")}>
               <Download size={12} />
@@ -176,8 +199,17 @@ export default function QueryResultGrid({
                       <td
                         key={c}
                         className={`mono ${isNull ? "cell-null" : ""}`}
-                        title={`${text}（双击查看详情，右键更多操作）`}
-                        onDoubleClick={() => setInspectCell({ title: `${c} · 第 ${i + 1} 行`, value: raw })}
+                        title={
+                          locale === "en"
+                            ? `${text} (Double-click to inspect, right-click for actions)`
+                            : `${text}（双击查看详情，右键更多操作）`
+                        }
+                        onDoubleClick={() =>
+                          setInspectCell({
+                            title: locale === "en" ? `${c} · Row ${i + 1}` : `${c} · 第 ${i + 1} 行`,
+                            value: raw,
+                          })
+                        }
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -211,26 +243,26 @@ export default function QueryResultGrid({
             }}
           >
             <Eye size={13} />
-            查看单元格详情 / JSON
+            {tr("查看单元格详情 / JSON", "Inspect cell / JSON")}
           </button>
           <button
             onClick={() => {
-              void copyText(formatCell(ctx.row[ctx.col]), "单元格值");
+              void copyText(formatCell(ctx.row[ctx.col]), tr("单元格值", "cell value"));
               setCtx(null);
             }}
           >
             <Copy size={13} />
-            复制单元格值
+            {tr("复制单元格值", "Copy cell value")}
           </button>
           <div className="ctx-sep" />
           <button
             onClick={() => {
-              void copyText(JSON.stringify(ctx.row, null, 2), "该行 JSON");
+              void copyText(JSON.stringify(ctx.row, null, 2), tr("该行 JSON", "row JSON"));
               setCtx(null);
             }}
           >
             <FileJson size={13} />
-            复制该行为 JSON
+            {tr("复制该行为 JSON", "Copy row as JSON")}
           </button>
           {kind !== "redis" && (
             <button
@@ -243,17 +275,17 @@ export default function QueryResultGrid({
               }}
             >
               <Code2 size={13} />
-              复制该行为 INSERT SQL
+              {tr("复制该行为 INSERT SQL", "Copy row as INSERT SQL")}
             </button>
           )}
           <button
             onClick={() => {
-              void copyText(rowsToCsvText(result.columns, [ctx.row]), "该行 CSV");
+              void copyText(rowsToCsvText(result.columns, [ctx.row]), tr("该行 CSV", "row CSV"));
               setCtx(null);
             }}
           >
             <Download size={13} />
-            复制该行为 CSV
+            {tr("复制该行为 CSV", "Copy row as CSV")}
           </button>
         </div>
       )}

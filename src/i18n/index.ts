@@ -113,19 +113,48 @@ const MESSAGES = {
 
 export type MessageKey = keyof typeof MESSAGES.zh;
 
+let currentLocale: Locale = "zh";
+
 export function detectInitialLocale(): Locale {
   try {
-    const saved = localStorage.getItem("dbc-locale");
-    if (saved === "zh" || saved === "en") return saved;
+    const saved =
+      localStorage.getItem("lazydba-locale") ?? localStorage.getItem("dbc-locale");
+    if (saved === "zh" || saved === "en") {
+      currentLocale = saved;
+      return saved;
+    }
     if (typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("en")) {
+      currentLocale = "en";
       return "en";
     }
   } catch {
     // non-browser / test runtime
   }
+  currentLocale = "zh";
   return "zh";
+}
+
+export function getActiveLocale(): Locale {
+  return currentLocale;
+}
+
+export function setActiveLocale(locale: Locale): void {
+  currentLocale = locale;
+  try {
+    localStorage.setItem("lazydba-locale", locale);
+    localStorage.setItem("dbc-locale", locale);
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
+    }
+  } catch {
+    // ignore in non-browser runtimes
+  }
 }
 
 export function t(locale: Locale, key: MessageKey): string {
   return MESSAGES[locale][key];
+}
+
+export function tr(locale: Locale, zh: string, en: string): string {
+  return locale === "en" ? en : zh;
 }

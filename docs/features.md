@@ -1,21 +1,29 @@
 # 核心功能与安全边界
 
+[English](features.en.md) | **简体中文**
+
 本文档梳理 LazyDBA（懒人DBA）已实现的核心业务能力、各数据库方言差异以及关键安全边界。
 
 ---
 
-## 1. 连接管理与分组
+## 1. 连接管理、多引擎支持与分组
 
-- **支持数据源**：MySQL（默认 3306）、PostgreSQL（默认 5432）、SQLite（本地文件路径或 `:memory:`）、Redis（默认 6379）。
+- **支持数据源（共 11 种）**：
+  - **MySQL 兼容系**：MySQL（默认 3306）、MariaDB（默认 3306）、TiDB（默认 4000）、OceanBase（默认 2881）
+  - **其他关系型**：PostgreSQL（默认 5432）、SQLite（本地文件路径或 `:memory:`）、SQL Server / MSSQL（默认 1433）
+  - **NoSQL / 分析型**：Redis（默认 6379）、MongoDB（默认 27017）、ClickHouse（默认 8123 HTTP）、DuckDB（通过本机 `duckdb` CLI 桥接）
+- **本地安全与凭据保护**：
+  - 密码采用 `ring`（AES-256-GCM）+ 随机 256-bit 主密钥加密存储（Windows 由原生 DPAPI 保护，macOS/Linux 设置 `0600` 仅当前用户可读）；前端 WebView 永不接收明文密码（后端按连接 ID 透明还原）。
+  - 支持五档 SSL/TLS 模式（`disable` / `prefer` / `require` / `verify-ca` / `verify-full`）。
 - **分组管理**：支持新建空分组、批量归组、重命名分组（防重名校验）、删除分组（成员自动归入未分组）；保留名称 `__ungrouped__` / `未分组` 不允许作为自定义分组名。
 - **JSON 导入/导出**：导出带 `schema: 1` 版本号，数据库密码与 SSH 密码均脱敏为 `********`；导入时按 `id` 去重合并，并自动过滤占位符密码。
-- **Navicat 导入（`.ncx`）**：支持解析 Navicat 导出的 XML 文件（MySQL / MariaDB / PostgreSQL / SQLite / Redis），自动探测并解密 Navicat 12+（AES-128-CBC）与 Navicat 11（Blowfish CBC）密码及 SSH 配置。
+- **Navicat 导入（`.ncx`）**：支持解析 Navicat 导出的 XML 文件（MySQL / MariaDB / PostgreSQL / SQLite / Redis 等），使用纯 Rust（`aes` / `blowfish` / `cbc`，无需系统 OpenSSL）自动探测并解密 Navicat 12+（AES-128-CBC）与 Navicat 11（Blowfish CBC）密码及 SSH 配置。
 
 ---
 
 ## 2. SSH 隧道与精细化连接错误诊断
 
-- **实现方式**：`russh` 纯 Rust 实现，客户端在 `127.0.0.1:<随机端口>` 建立本地监听，通过 SSH `direct-tcpip` 通道将流量转发至目标内网数据库，支持 IP/域名 DNS 解析、密码和私钥认证（SQLite 不支持 SSH）。
+- **实现方式**：`russh` 纯 Rust 实现，客户端在 `127.0.0.1:<随机端口>` 建立本地监听，通过 SSH `direct-tcpip` 通道将流量转发至目标内网数据库，支持 IP/域名 DNS 解析、密码和私钥认证（SQLite / DuckDB 不支持 SSH），并内置 **TOFU 主机公钥指纹校验**（`ssh_known_hosts.json`）防范 MITM 攻击。
 - **细粒度错误诊断（`error_diag.rs` + `conn.rs` + `db_connect.rs`）**：无论是连接测试还是打开工作台，都会精确区分 10 类根因，返回中文结论标签、上下文说明、排查建议与可折叠原始错误：
 
 | `errorStage` | 含义 | 典型原因 |
@@ -50,7 +58,7 @@
 - **离线语法检查**：输入防抖 400ms 后调用后端 `sql_check`（`sqlparser`），按 MySQL / PostgreSQL / SQLite 方言解析并标注出错行号与列号；Redis 不检查。
 - **轻量自动补全**：基于方言关键字、常用片段（如 PG 的 `ON CONFLICT` / `RETURNING` / `ILIKE`）、当前库表名、当前打开表的列名；根据光标前关键字（`FROM`/`JOIN`/`INTO`/`UPDATE`/`TABLE`）区分优先补表名还是列名，按方言自动加引号（PG 统一双引号避免大小写折叠）。
 - **快捷键**：`Ctrl/Cmd + Enter` 执行当前 SQL。
-- **SQL 日志视图（`sqllog`）**：记录工作台与表结构编辑执行过的 SQL、成功/失败状态及错误信息。
+- **SQL 日志与分库本地审计日志**：所有查询、写入、DDL、导入、导出与同步操作均按「连接 / 数据库」分桶存储至 SQLite 及 `<app_data_dir>/audit/<conn_id>/<database>.jsonl`（Unix `0600` 权限），自动脱敏连接串密码与凭据字面量，支持按库/操作类型筛选、导出 JSONL/CSV 与单库清理。
 
 ---
 

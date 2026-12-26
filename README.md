@@ -53,6 +53,41 @@ A lightweight, fast, cross-platform open-source desktop database client built wi
 
 ---
 
+## Installation
+
+### CLI Installation (macOS & Ubuntu)
+
+#### One-Line Installer (macOS & Ubuntu / Debian)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zxp841103-design/LazyDBA/main/scripts/install.sh | bash
+```
+
+- Automatically detects OS (`macOS` / `Linux`) and CPU architecture (`arm64` / `x64`), verifies SHA-256 checksums when published, installs the native package (`.dmg` on macOS with quarantine cleanup, `.deb` via `apt-get` on Ubuntu/Debian, or `.AppImage` fallback), and prints the launch command.
+- Supported flags (pass via `| bash -s -- <flags>`):
+  - `--version vX.Y.Z` — install a specific GitHub Release tag
+  - `--appimage` — force `.AppImage` install to `~/.local/bin/lazydba` on Linux
+  - `--dry-run` — preview planned actions without modifying your system
+  - `--uninstall` — remove LazyDBA
+
+#### macOS (Homebrew Cask)
+
+```bash
+brew tap zxp841103-design/lazydba https://github.com/zxp841103-design/LazyDBA
+brew install --cask lazydba
+```
+
+#### Ubuntu / Debian (`.deb` via `apt`)
+
+Download the `.deb` asset from [GitHub Releases](https://github.com/zxp841103-design/LazyDBA/releases) and install it with `apt-get` so WebKitGTK runtime dependencies are resolved automatically:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ./LazyDBA_<version>_amd64.deb
+```
+
+---
+
 ## Quick Start
 
 ### Prerequisites
@@ -96,7 +131,10 @@ If you install an unsigned binary from GitHub Releases:
 
 ## Documentation & Community
 
-- [Architecture Overview](docs/architecture.md) · [Roadmap](docs/ROADMAP.md)
+- [Features & Security Boundaries](docs/features.en.md)
+- [Architecture Overview](docs/architecture.en.md)
+- [Development Guide](docs/development.en.md)
+- [Roadmap](docs/ROADMAP.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)

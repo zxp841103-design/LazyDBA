@@ -90,10 +90,12 @@ test("new P1/P2 database helpers and SSL mode defaults", () => {
 test("cleanErr, diagStageBadge, tableBaseName, envBadgeLabel and syncModeLabel", () => {
   assert.equal(cleanErr("[ssh_auth] 认证失败"), "认证失败");
   assert.equal(diagStageBadge("db_tls").label, "SSL/TLS 失败");
+  assert.equal(diagStageBadge("db_tls", "en").label, "SSL/TLS Failed");
   assert.equal(tableBaseName("public.Download_Entries"), "Download_Entries");
   assert.equal(tableBaseName("users"), "users");
   assert.equal(envBadgeLabel("prod"), "PROD");
   assert.equal(syncModeLabel("structure"), "结构同步");
+  assert.equal(syncModeLabel("structure", "en"), "Structure Only");
   assert.equal(t("en", "navSync"), "Sync");
   assert.equal(t("zh", "navSync"), "同步");
 });

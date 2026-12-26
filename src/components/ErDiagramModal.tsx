@@ -14,6 +14,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { useLocale } from "../i18n/context";
 import { backend, type TableDetail } from "../services/backend";
 import type { ConnectionConfig } from "../types/connection";
 import { saveTextFile } from "../utils/sqlFormat";
@@ -70,6 +71,7 @@ function autoLayout(details: TableDetail[]): Record<string, NodePos> {
 }
 
 export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagramModalProps) {
+  const { tr, locale } = useLocale();
   const [details, setDetails] = useState<TableDetail[]>([]);
   const [positions, setPositions] = useState<Record<string, NodePos>>({});
   const [loading, setLoading] = useState(true);
@@ -178,7 +180,12 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
     if (!svg) return;
     const serializer = new XMLSerializer();
     const content = `<?xml version="1.0" encoding="UTF-8"?>\n${serializer.serializeToString(svg)}`;
-    await saveTextFile(`${cfg.database || cfg.name || "schema"}-er.svg`, "SVG 矢量图", ["svg"], content);
+    await saveTextFile(
+      `${cfg.database || cfg.name || "schema"}-er.svg`,
+      tr("SVG 矢量图", "SVG Vector Image"),
+      ["svg"],
+      content,
+    );
   }
 
   return (
@@ -192,9 +199,11 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
         <div className="modal-header">
           <h2>
             <GitBranch size={17} />
-            ER 关系图 · {cfg.database || cfg.name}
+            {tr("ER 关系图", "ER Diagram")} · {cfg.database || cfg.name}
             <span className="badge-muted">
-              {details.length} 张表 · {edges.length} 条外键
+              {locale === "en"
+                ? `${details.length} ${details.length === 1 ? "table" : "tables"} · ${edges.length} ${edges.length === 1 ? "foreign key" : "foreign keys"}`
+                : `${details.length} 张表 · ${edges.length} 条外键`}
             </span>
           </h2>
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -203,29 +212,29 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="高亮表名…"
+                placeholder={tr("高亮表名…", "Highlight table…")}
               />
             </div>
-            <button className="btn xs" onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))} title="缩小">
+            <button className="btn xs" onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))} title={tr("缩小", "Zoom out")}>
               <ZoomOut size={13} />
             </button>
             <span className="mono" style={{ fontSize: 11, minWidth: 40, textAlign: "center" }}>
               {Math.round(zoom * 100)}%
             </span>
-            <button className="btn xs" onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.1).toFixed(2))))} title="放大">
+            <button className="btn xs" onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.1).toFixed(2))))} title={tr("放大", "Zoom in")}>
               <ZoomIn size={13} />
             </button>
-            <button className="btn xs" onClick={() => { setPositions(autoLayout(details)); setZoom(1); setSelectedTable(null); }} title="重置布局">
+            <button className="btn xs" onClick={() => { setPositions(autoLayout(details)); setZoom(1); setSelectedTable(null); }} title={tr("重置布局", "Reset layout")}>
               <Maximize2 size={13} />
-              重置
+              {tr("重置", "Reset")}
             </button>
             <button className="btn xs" onClick={() => void loadEr()} disabled={loading}>
               <RefreshCw size={13} />
-              刷新
+              {tr("刷新", "Refresh")}
             </button>
             <button className="btn xs primary" onClick={() => void exportSvg()} disabled={details.length === 0}>
               <Download size={13} />
-              导出 SVG
+              {tr("导出 SVG", "Export SVG")}
             </button>
             <button className="icon-btn" onClick={onClose}>
               <X size={16} />
@@ -255,7 +264,7 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
           {loading ? (
             <div className="loading-hint" style={{ padding: 48 }}>
               <Loader2 className="spin" size={20} />
-              正在分析表结构与外键关系…
+              {tr("正在分析表结构与外键关系…", "Analyzing table schemas and foreign keys…")}
             </div>
           ) : error ? (
             <p className="group-error" style={{ margin: 20 }}>
@@ -264,7 +273,7 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
           ) : details.length === 0 ? (
             <div className="empty-hint" style={{ padding: 48 }}>
               <GitBranch size={28} />
-              <p>当前数据库暂无表对象</p>
+              <p>{tr("当前数据库暂无表对象", "No tables found in this database")}</p>
             </div>
           ) : (
             <svg
@@ -442,7 +451,9 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
                         fontSize={10.5}
                         fill="#64748b"
                       >
-                        … 还有 {d.columns.length - MAX_VISIBLE_COLS} 个字段
+                        {locale === "en"
+                          ? `… ${d.columns.length - MAX_VISIBLE_COLS} more ${d.columns.length - MAX_VISIBLE_COLS === 1 ? "column" : "columns"}`
+                          : `… 还有 ${d.columns.length - MAX_VISIBLE_COLS} 个字段`}
                       </text>
                     )}
                   </g>
@@ -454,12 +465,12 @@ export default function ErDiagramModal({ cfg, onClose, onSelectTable }: ErDiagra
 
         <div className="modal-footer" style={{ justifyContent: "space-between" }}>
           <span className="muted" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 12 }}>
-            <span><Key size={11} style={{ verticalAlign: "middle", color: "#d97706" }} /> PK 主键</span>
-            <span><Link2 size={11} style={{ verticalAlign: "middle", color: "#0284c7" }} /> FK 外键</span>
-            <span>拖拽节点调整位置 · 单击高亮关联 · 双击跳转至该表</span>
+            <span><Key size={11} style={{ verticalAlign: "middle", color: "#d97706" }} /> {tr("PK 主键", "PK Primary Key")}</span>
+            <span><Link2 size={11} style={{ verticalAlign: "middle", color: "#0284c7" }} /> {tr("FK 外键", "FK Foreign Key")}</span>
+            <span>{tr("拖拽节点调整位置 · 单击高亮关联 · 双击跳转至该表", "Drag nodes to reposition · Click to highlight relations · Double-click to open table")}</span>
           </span>
           <button className="btn" onClick={onClose}>
-            关闭
+            {tr("关闭", "Close")}
           </button>
         </div>
       </div>

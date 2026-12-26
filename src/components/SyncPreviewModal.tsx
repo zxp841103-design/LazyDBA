@@ -12,6 +12,7 @@ import {
   Table,
   X,
 } from "lucide-react";
+import { useLocale } from "../i18n/context";
 import type { ConnectionConfig } from "../types/connection";
 import type { SyncConfig, SyncPreview } from "../types/sync";
 
@@ -53,6 +54,7 @@ export function SyncPreviewModal({
   onClose,
   onConfirm,
 }: SyncPreviewModalProps) {
+  const { tr, locale } = useLocale();
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
   const [tableSqlLimits, setTableSqlLimits] = useState<Record<string, number>>({});
@@ -105,13 +107,19 @@ export function SyncPreviewModal({
     const items: { key: string; text: string }[] = [];
     for (const [msg, tables] of byMsg.entries()) {
       if (tables.length === 1) {
-        items.push({ key: `${tables[0]}:${msg}`, text: `${tables[0]}：${msg}` });
+        items.push({
+          key: `${tables[0]}:${msg}`,
+          text: locale === "en" ? `${tables[0]}: ${msg}` : `${tables[0]}：${msg}`,
+        });
       } else {
-        items.push({ key: `all:${msg}`, text: `共 ${tables.length} 张表：${msg}` });
+        items.push({
+          key: `all:${msg}`,
+          text: locale === "en" ? `${tables.length} tables: ${msg}` : `共 ${tables.length} 张表：${msg}`,
+        });
       }
     }
     return items;
-  }, [syncPreview.previews]);
+  }, [syncPreview.previews, locale]);
 
   const visiblePreviews = useMemo(
     () =>
@@ -159,7 +167,7 @@ export function SyncPreviewModal({
         <div className="modal-header">
           <h2>
             <Eye size={17} />
-            SQL 预览确认
+            {tr("SQL 预览确认", "SQL Preview & Confirmation")}
           </h2>
           <button className="icon-btn" onClick={onClose}>
             <X size={17} />
@@ -171,8 +179,10 @@ export function SyncPreviewModal({
             <div className="loading-hint">
               <Loader2 className="spin" size={20} />
               {syncPreview.progress && syncPreview.progress.total > 0
-                ? `正在生成 SQL 预览（${syncPreview.progress.done}/${syncPreview.progress.total}）${syncPreview.progress.table ? `：${syncPreview.progress.table}` : "…"}`
-                : "正在读取表结构并生成 SQL 预览…"}
+                ? locale === "en"
+                  ? `Generating SQL preview (${syncPreview.progress.done}/${syncPreview.progress.total})${syncPreview.progress.table ? `: ${syncPreview.progress.table}` : "…"}`
+                  : `正在生成 SQL 预览（${syncPreview.progress.done}/${syncPreview.progress.total}）${syncPreview.progress.table ? `：${syncPreview.progress.table}` : "…"}`
+                : tr("正在读取表结构并生成 SQL 预览…", "Reading table schemas and generating SQL preview…")}
             </div>
           ) : syncPreview.error ? (
             <div className="notice error">
@@ -182,10 +192,13 @@ export function SyncPreviewModal({
           ) : (
             <>
               <p className="modal-desc">
-                请仔细核对以下 SQL，确认无误后点击「执行同步」。
+                {tr(
+                  "请仔细核对以下 SQL，确认无误后点击「执行同步」。",
+                  "Review the SQL statements below carefully, then click \"Run Sync\" to proceed.",
+                )}
                 {syncPreview.previews.some((p) => p.willCreateTable) && (
                   <span className="badge-muted" style={{ marginLeft: 8 }}>
-                    部分表将在目标库新建
+                    {tr("部分表将在目标库新建", "Some tables will be created in target")}
                   </span>
                 )}
               </p>
@@ -195,30 +208,35 @@ export function SyncPreviewModal({
                   {syncConnName(syncPreview.config.targetId)}
                 </strong>
                 <span>
-                  目标数据库：
+                  {tr("目标数据库：", "Target database: ")}
                   {syncPreview.config.targetDatabase ||
                     connections.find(
                       (connection) => connection.id === syncPreview.config.targetId,
                     )?.database ||
-                    "连接默认库"}
+                    tr("连接默认库", "Connection default")}
                 </span>
                 <span>
-                  单表上限 100,000 行，超限阻止执行；首张失败后停止后续表。已完成的表不会整体回滚。
+                  {tr(
+                    "单表上限 100,000 行，超限阻止执行；首张失败后停止后续表。已完成的表不会整体回滚。",
+                    "Limit: 100,000 rows per table (exceeding blocks execution). Stops on first failed table; completed tables are not rolled back.",
+                  )}
                 </span>
                 <span>
-                  执行前重新校验预览；请在维护窗口操作，校验后的并发写入不受快照保护。
+                  {tr(
+                    "执行前重新校验预览；请在维护窗口操作，校验后的并发写入不受快照保护。",
+                    "Preview is re-validated before execution. Run during a maintenance window; concurrent writes after validation are not snapshot-protected.",
+                  )}
                 </span>
                 <strong>
-                  计划新增 {stats.totalNew.toLocaleString()} 行 · 更新{" "}
-                  {stats.totalUpdated.toLocaleString()} 行 · 删除{" "}
-                  {stats.totalDeleted.toLocaleString()} 行（共{" "}
-                  {stats.totalSql.toLocaleString()} 条 SQL）
+                  {locale === "en"
+                    ? `Planned: +${stats.totalNew.toLocaleString()} insert · ~${stats.totalUpdated.toLocaleString()} update · -${stats.totalDeleted.toLocaleString()} delete (${stats.totalSql.toLocaleString()} SQL statements)`
+                    : `计划新增 ${stats.totalNew.toLocaleString()} 行 · 更新 ${stats.totalUpdated.toLocaleString()} 行 · 删除 ${stats.totalDeleted.toLocaleString()} 行（共 ${stats.totalSql.toLocaleString()} 条 SQL）`}
                 </strong>
               </div>
 
               {groupedWarnings.length > 0 && (
                 <div className="sync-risk-panel" role="alert">
-                  <strong>风险确认 · 请先备份目标数据库</strong>
+                  <strong>{tr("风险确认 · 请先备份目标数据库", "Risk Confirmation · Back Up Target Database First")}</strong>
                   <ul>
                     {groupedWarnings.map((item) => (
                       <li key={item.key}>{item.text}</li>
@@ -230,47 +248,62 @@ export function SyncPreviewModal({
                       checked={syncRiskConfirmed}
                       onChange={(event) => setSyncRiskConfirmed(event.target.checked)}
                     />
-                    我已核对同步方向、目标数据库及上述不可逆风险
+                    {tr(
+                      "我已核对同步方向、目标数据库及上述不可逆风险",
+                      "I have verified the sync direction, target database, and the irreversible risks above",
+                    )}
                   </label>
                 </div>
               )}
 
               <div className="sync-preview-toolbar">
                 <span className="sync-preview-toolbar-summary">
-                  共 {stats.totalTables} 张表：有变更{" "}
-                  <strong>{stats.changedTables}</strong> 张，无变更{" "}
-                  {stats.unchangedTables} 张
+                  {locale === "en" ? (
+                    <>
+                      {stats.totalTables} {stats.totalTables === 1 ? "table" : "tables"} total:{" "}
+                      <strong>{stats.changedTables}</strong> changed, {stats.unchangedTables}{" "}
+                      unchanged
+                    </>
+                  ) : (
+                    <>
+                      共 {stats.totalTables} 张表：有变更{" "}
+                      <strong>{stats.changedTables}</strong> 张，无变更{" "}
+                      {stats.unchangedTables} 张
+                    </>
+                  )}
                 </span>
                 <div className="sync-preview-toolbar-actions">
                   <button
                     className={`btn xs ${!onlyChanged ? "primary" : ""}`}
                     onClick={() => setOnlyChanged(false)}
                   >
-                    全部表 ({stats.totalTables})
+                    {tr("全部表", "All tables")} ({stats.totalTables})
                   </button>
                   <button
                     className={`btn xs ${onlyChanged ? "primary" : ""}`}
                     onClick={() => setOnlyChanged(true)}
                   >
-                    仅看有变更 ({stats.changedTables})
+                    {tr("仅看有变更", "Changed only")} ({stats.changedTables})
                   </button>
                   <button className="btn xs" onClick={() => setAllExpanded(true)}>
-                    全部展开
+                    {tr("全部展开", "Expand all")}
                   </button>
                   <button className="btn xs" onClick={() => setAllExpanded(false)}>
-                    全部折叠
+                    {tr("全部折叠", "Collapse all")}
                   </button>
                   {stats.totalSql > 0 && (
                     <button className="btn xs" onClick={handleDownloadAllSql}>
                       <Download size={12} />
-                      下载全部 SQL
+                      {tr("下载全部 SQL", "Download All SQL")}
                     </button>
                   )}
                 </div>
               </div>
 
               {!syncPreview.previews.some((preview) => preview.allSql.length > 0) && (
-                <p className="muted">没有需要执行的变更，无需同步。</p>
+                <p className="muted">
+                  {tr("没有需要执行的变更，无需同步。", "No changes to apply. Sync is not needed.")}
+                </p>
               )}
 
               <div className="sync-preview-list">
@@ -295,18 +328,22 @@ export function SyncPreviewModal({
                         <Table size={13} />
                         <span className="mono">{p.table}</span>
                         <span className="badge-muted">
-                          {p.willCreateTable ? "将新建" : "已存在"}
+                          {p.willCreateTable ? tr("将新建", "New") : tr("已存在", "Existing")}
                         </span>
                         {!p.willCreateTable && (
                           <span className="badge-muted">
-                            存量 {p.targetRowCount.toLocaleString()} 行
+                            {locale === "en"
+                              ? `Target ${p.targetRowCount.toLocaleString()} rows`
+                              : `存量 ${p.targetRowCount.toLocaleString()} 行`}
                           </span>
                         )}
                         <span className="badge-muted">
-                          源 {p.sourceRowCount.toLocaleString()} 行
+                          {locale === "en"
+                            ? `Source ${p.sourceRowCount.toLocaleString()} rows`
+                            : `源 ${p.sourceRowCount.toLocaleString()} 行`}
                         </span>
                         {totalSql === 0 ? (
-                          <span className="badge-muted">无变更</span>
+                          <span className="badge-muted">{tr("无变更", "Unchanged")}</span>
                         ) : (
                           <span className="sync-preview-head-stats">
                             {ddlCount > 0 && (
@@ -327,7 +364,9 @@ export function SyncPreviewModal({
                                 −{p.deletedRows.toLocaleString()}
                               </span>
                             )}
-                            <span className="badge-muted">{totalSql} 条 SQL</span>
+                            <span className="badge-muted">
+                              {locale === "en" ? `${totalSql} SQL` : `${totalSql} 条 SQL`}
+                            </span>
                           </span>
                         )}
                         <span
@@ -336,7 +375,7 @@ export function SyncPreviewModal({
                         >
                           <button
                             className="icon-btn"
-                            title="复制该表全量 SQL"
+                            title={tr("复制该表全量 SQL", "Copy all SQL for this table")}
                             disabled={totalSql === 0}
                             onClick={() => onCopySql(p.table, p.allSql)}
                           >
@@ -348,7 +387,7 @@ export function SyncPreviewModal({
                           </button>
                           <button
                             className="icon-btn"
-                            title="下载该表全量 SQL（.sql）"
+                            title={tr("下载该表全量 SQL（.sql）", "Download all SQL for this table (.sql)")}
                             disabled={totalSql === 0}
                             onClick={() => onDownloadSql(p.table, p.allSql)}
                           >
@@ -361,7 +400,9 @@ export function SyncPreviewModal({
                         <div className="sync-preview-sql">
                           {totalSql === 0 ? (
                             <div className="muted" style={{ fontSize: 12, padding: "4px 2px" }}>
-                              结构与数据完全一致（未变 {p.unchangedRows.toLocaleString()} 行），执行时将跳过该表。
+                              {locale === "en"
+                                ? `Schema and data are identical (${p.unchangedRows.toLocaleString()} unchanged rows). This table will be skipped.`
+                                : `结构与数据完全一致（未变 ${p.unchangedRows.toLocaleString()} 行），执行时将跳过该表。`}
                             </div>
                           ) : (
                             <>
@@ -372,22 +413,30 @@ export function SyncPreviewModal({
                                 <div className="sync-preview-stats">
                                   {p.newRows > 0 && (
                                     <span className="sync-preview-chip ins">
-                                      +新增 {p.newRows.toLocaleString()} 行
+                                      {locale === "en"
+                                        ? `+Insert ${p.newRows.toLocaleString()} rows`
+                                        : `+新增 ${p.newRows.toLocaleString()} 行`}
                                     </span>
                                   )}
                                   {p.updatedRows > 0 && (
                                     <span className="sync-preview-chip upd">
-                                      ~更新 {p.updatedRows.toLocaleString()} 行
+                                      {locale === "en"
+                                        ? `~Update ${p.updatedRows.toLocaleString()} rows`
+                                        : `~更新 ${p.updatedRows.toLocaleString()} 行`}
                                     </span>
                                   )}
                                   {p.deletedRows > 0 && (
                                     <span className="sync-preview-chip del">
-                                      −删除 {p.deletedRows.toLocaleString()} 行
+                                      {locale === "en"
+                                        ? `−Delete ${p.deletedRows.toLocaleString()} rows`
+                                        : `−删除 ${p.deletedRows.toLocaleString()} 行`}
                                     </span>
                                   )}
                                   {p.unchangedRows > 0 && (
                                     <span className="muted">
-                                      未变 {p.unchangedRows.toLocaleString()} 行
+                                      {locale === "en"
+                                        ? `Unchanged ${p.unchangedRows.toLocaleString()} rows`
+                                        : `未变 ${p.unchangedRows.toLocaleString()} 行`}
                                     </span>
                                   )}
                                 </div>
@@ -409,8 +458,9 @@ export function SyncPreviewModal({
                               {truncated && (
                                 <div className="sync-preview-more">
                                   <span>
-                                    当前表已显示 {displaySql.length.toLocaleString()} /{" "}
-                                    {totalSql.toLocaleString()} 条 SQL
+                                    {locale === "en"
+                                      ? `Showing ${displaySql.length.toLocaleString()} / ${totalSql.toLocaleString()} SQL statements`
+                                      : `当前表已显示 ${displaySql.length.toLocaleString()} / ${totalSql.toLocaleString()} 条 SQL`}
                                   </span>
                                   <button
                                     className="btn xs"
@@ -421,7 +471,7 @@ export function SyncPreviewModal({
                                       }))
                                     }
                                   >
-                                    再加载 500 条
+                                    {tr("再加载 500 条", "Load 500 more")}
                                   </button>
                                   <button
                                     className="btn xs"
@@ -432,13 +482,15 @@ export function SyncPreviewModal({
                                       }))
                                     }
                                   >
-                                    显示该表全部 ({totalSql})
+                                    {locale === "en"
+                                      ? `Show all (${totalSql})`
+                                      : `显示该表全部 (${totalSql})`}
                                   </button>
                                   <button
                                     className="btn xs"
                                     onClick={() => onDownloadSql(p.table, p.allSql)}
                                   >
-                                    下载完整 SQL
+                                    {tr("下载完整 SQL", "Download full SQL")}
                                   </button>
                                 </div>
                               )}
@@ -456,7 +508,7 @@ export function SyncPreviewModal({
 
         <div className="modal-footer">
           <button className="btn" onClick={onClose}>
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button
             className="btn primary"
@@ -471,7 +523,7 @@ export function SyncPreviewModal({
             }
           >
             <Play size={15} />
-            执行同步
+            {tr("执行同步", "Run Sync")}
           </button>
         </div>
       </div>

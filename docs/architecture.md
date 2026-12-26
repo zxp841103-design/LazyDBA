@@ -1,31 +1,34 @@
 # 系统架构与接口契约
 
+[English](architecture.en.md) | **简体中文**
+
 ## 1. 总体架构
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │                     前端 (React 18 + TS + Vite)                       │
-│  src/App.tsx (四视图 + 多连接 Tab)                                    │
+│  src/App.tsx (四视图 + 多连接 Tab + 可调分隔布局 + 中英/深浅主题)       │
 │  ├── 连接管理 / 分组 / JSON & Navicat 导入导出                        │
 │  ├── 工作台 (库选择 / Schema 树 / 表结构编辑 / 分页数据 / SQL 编辑器)  │
-│  ├── 数据同步 (源/目标分栏 / SQL 预览弹窗 / 实时进度 / 报告)           │
-│  └── SQL 执行日志 (sqllog)                                           │
+│  ├── 数据同步 (源/目标分栏 / 并行 SQL 预览 / 定时任务 / 实时进度)      │
+│  └── 分库审计与 SQL 日志 (sqllog + audit/<conn>/<db>.jsonl)          │
 │  src/services/backend.ts  ← 唯一 Tauri IPC 封装层                     │
 └───────────────────────────────┬──────────────────────────────────────┘
-                                │ Tauri 2 IPC (invoke + event: sync-progress)
+                                │ Tauri 2 IPC (invoke + events)
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │                        后端 (Rust / Tauri 2)                          │
-│  托管状态: StoreState (SQLite+AES-256-GCM) / SqliteState / SshTunnelManager │
-│  连接层:   db_connect.rs + ssh.rs (russh 本地端口转发)                │
-│  业务层:   conn / groups / schema / structure / db / sqlcheck /       │
-│           export / navicat / sync                                    │
+│  托管状态: StoreState (SQLite+AES-256-GCM+DPAPI/0600) / PoolManager / │
+│           SshTunnelManager (TOFU) / QueryManager / SqliteState        │
+│  连接层:   db_connect.rs + ssh.rs (russh) + drivers_ext.rs            │
+│  安全与业务: security.rs / conn / groups / schema / structure /       │
+│             sqlcheck / export / import / navicat / sync / scheduler   │
 └───────────────────────────────┬──────────────────────────────────────┘
-                                │ TCP (直连 或 127.0.0.1:local_port 经 SSH)
-          ┌─────────────────────┼──────────┬──────────┐
-          ▼                     ▼          ▼          ▼
-        MySQL               PostgreSQL   SQLite     Redis
-        (sqlx)                (sqlx)   (rusqlite/  (redis-rs)
-                                          sqlx)
+                                │ TCP / HTTP / Local File / CLI
+     ┌──────────────┬───────────┴────────┬───────────┬─────────────┐
+     ▼              ▼                    ▼           ▼             ▼
+MySQL / MariaDB  PostgreSQL           SQLite /    Redis /      MSSQL /
+TiDB / OceanBase  (sqlx)             DuckDB CLI  MongoDB    ClickHouse
+  (sqlx)                            (rusqlite)  (redis/mongo) (tiberius/reqwest)
 ```
 
 ## 2. 实际技术栈
@@ -34,13 +37,14 @@
 | --- | --- | --- |
 | 桌面壳 | `tauri 2`, `tauri-plugin-opener`, `tauri-plugin-dialog`, `tauri-plugin-fs` | 窗口、文件保存对话框、本地文件读写、IPC |
 | 异步运行时 | `tokio 1 (full)` | 数据库驱动与 SSH 隧道异步执行 |
-| 关系型驱动 | `sqlx 0.8` (`mysql`, `postgres`, `sqlite`, `tls-rustls`, `chrono`, `uuid`, `rust_decimal`, `json`) | MySQL / PostgreSQL 连接池与查询、同步读取 |
-| 本地 SQLite | `rusqlite 0.32 (bundled)` | 本地元数据存储（`connections.db`）、SQLite 连接/结构变更/同步 |
-| Redis 驱动 | `redis 0.27 (tokio-comp)` | Redis 连通性测试、Key 浏览、命令执行 |
-| SSH 隧道 | `russh 0.45`, `russh-keys 0.45`, `async-trait` | 纯 Rust SSH 客户端与本地 TCP 端口转发 |
-| 加密与解析 | `ring 0.17` (AES-256-GCM), `openssl 0.10`, `quick-xml 0.37`, `hex` | 本地密码加密；Navicat `.ncx` XML 解析与 Blowfish/AES 解密 |
-| SQL 解析 | `sqlparser 0.55` | 离线 SQL 语法检查（MySQL / PostgreSQL / SQLite 方言） |
-| 前端 | `react 18.3`, `typescript 5.5`, `vite 5.4`, `lucide-react`, `@tauri-apps/api 2` | 轻量原生风格桌面 UI |
+| 关系型驱动 | `sqlx 0.8` (`mysql`, `postgres`, `sqlite`, `tls-rustls`, `chrono`, `uuid`, `rust_decimal`, `json`) | MySQL / MariaDB / TiDB / OceanBase / PostgreSQL 连接池与同步 |
+| 扩展数据库驱动 | `tiberius` (MSSQL), `mongodb`, `reqwest` (ClickHouse HTTP), 本机 `duckdb` CLI | 扩展支持 11 种主流数据库（纯 Rust，零 C++ 依赖） |
+| 本地 SQLite | `rusqlite 0.32 (bundled)` | 本地元数据存储（`connections.db`）、审计日志索引、SQLite 连接与同步 |
+| Redis 驱动 | `redis 0.27 (tokio-comp)` | Redis 连通性测试、`SCAN` Key 浏览、结构化查看与命令执行 |
+| SSH 隧道 | `russh`, `russh-keys`, `async-trait` | 纯 Rust SSH 客户端、本地 TCP 端口转发与 TOFU 主机指纹校验 |
+| 加密与解析 | `ring` (AES-256-GCM), `aes`, `blowfish`, `cbc`, `quick-xml`, `hex` | 100% 纯 Rust 本地密码加密（DPAPI/`0600` 主密钥）与 Navicat `.ncx` 解密，**无需系统 OpenSSL** |
+| SQL 解析 | `sqlparser` | 离线 SQL 语法检查与高危语句识别 |
+| 前端 | `react 18.3`, `typescript 5.5`, `vite 5.4`, `lucide-react`, `@tauri-apps/api 2` | 轻量原生风格桌面 UI、统一深/浅双主题与中英切换 |
 
 ## 3. 目录与模块映射
 
@@ -141,15 +145,17 @@
   - `phase`: `"preflight" | "start" | "table" | "sql" | "table-done" | "done"`
   - 包含 `table`、`tableIndex`、`totalTables`、`sqlIndex`、`totalSqls`、`sql`（单行截断）、`ok`、`message`、`skipped`。
 
-## 5. 本地存储与加密机制
+## 5. 本地存储、安全加密与分库审计机制
 
-- **存储路径**：Tauri `app_data_dir()/connections.db`（由 `StoreState::open` 在启动时自动创建）。
-- **表结构**：
+- **存储路径**：Tauri `app_data_dir()/connections.db`（由 `StoreState::open` 启动时自动创建，并支持从旧版目录无感迁移）。
+- **核心表结构**：
   - `connections (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT NOT NULL)`
   - `connection_groups (name TEXT PRIMARY KEY)`
   - `sync_configs (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT NOT NULL)`
-- **密码加密**（`store.rs`）：
-  - 算法：`ring` 的 **AES-256-GCM**，每次加密生成 12 字节随机 Nonce，输出为 `hex(nonce || ciphertext || tag)`。
-  - 密钥派生：基于 `db_path` + `HOME` 环境变量与固定盐 `dbconnector-local-v1` 派生 32 字节密钥（同机可解密，零明文落盘）。
-  - 占位符保护：更新连接时若密码为 `********` 或未提供，自动保留数据库中的原密文，避免误覆盖。
+  - 另含同步历史、定时任务、常用查询与审计索引表。
+- **密码加密与前端脱敏**（`store.rs` + `security.rs`）：
+  - 算法：`ring` 的 **AES-256-GCM**，每次加密生成 12 字节随机 Nonce。
+  - 主密钥保护：采用随机生成的 256-bit 主密钥（Windows 下由原生 **DPAPI** 绑定当前用户凭据加密落盘；macOS/Linux 设置 `0600` 仅当前用户可读权限），并向下兼容历史 v2/v1 密文迁移。
+  - 前端零明文：`conn_list` / `conn_get` / `conn_upsert` / `conn_duplicate` 仅向 WebView 返回占位符 `"********"`，所有真实连接操作在 Rust 后端按连接 ID 透明还原凭据；更新连接时收到 `********` 自动保留原密文。
+- **分库本地审计日志**：所有操作按连接/数据库写入 `<app_data_dir>/audit/<conn_id>/<database>.jsonl`（Unix `0600` 权限），落盘前自动脱敏连接串密码与 SQL/Redis 凭据字面量。
 - **权限配置**（`src-tauri/capabilities/default.json`）：仅授予 `main` 窗口 `core:default`、`opener:default`、`dialog:default`、`fs:default`。

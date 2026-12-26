@@ -26,6 +26,7 @@ import {
   type DbKind,
 } from "../types/connection";
 import { quoteIdent, rowsToCsvText, rowsToInsertSql, sqlLiteral } from "../utils/sqlFormat";
+import { useLocale } from "../i18n/context";
 import CellViewerModal from "./CellViewerModal";
 
 interface Props {
@@ -170,6 +171,7 @@ export default function TableDataEditor({
   onLog,
   onNotice,
 }: Props) {
+  const { tr, locale } = useLocale();
   const [filterInput, setFilterInput] = useState(whereClause);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [filterRules, setFilterRules] = useState<FilterRule[]>([]);
@@ -249,9 +251,14 @@ export default function TableDataEditor({
       const conds = pkCols.map((pk) => {
         const v = orig[pk];
         if (v === null || v === undefined) {
-          throw new Error(`第 ${rowIdx + 1} 行主键 ${pk} 为 NULL，无法安全定位删除`);
+          throw new Error(
+            locale === "en"
+              ? `Row ${rowIdx + 1} primary key ${pk} is NULL; cannot safely target for deletion`
+              : `第 ${rowIdx + 1} 行主键 ${pk} 为 NULL，无法安全定位删除`,
+          );
         }
-        if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v)) throw new Error("主键超过可安全表示的整数范围，无法定位此行");
+        if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v))
+          throw new Error(tr("主键超过可安全表示的整数范围，无法定位此行", "Primary key exceeds safe integer range; cannot target this row"));
         return `${quoteIdent(cfg.kind, pk)} = ${sqlLiteral(v, cfg.kind)}`;
       });
       stmts.push(`DELETE FROM ${tbl} WHERE ${conds.join(" AND ")};`);
@@ -271,9 +278,14 @@ export default function TableDataEditor({
       const conds = pkCols.map((pk) => {
         const v = orig[pk];
         if (v === null || v === undefined) {
-          throw new Error(`第 ${rowIdx + 1} 行主键 ${pk} 为 NULL，无法安全定位更新`);
+          throw new Error(
+            locale === "en"
+              ? `Row ${rowIdx + 1} primary key ${pk} is NULL; cannot safely target for update`
+              : `第 ${rowIdx + 1} 行主键 ${pk} 为 NULL，无法安全定位更新`,
+          );
         }
-        if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v)) throw new Error("主键超过可安全表示的整数范围，无法定位此行");
+        if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v))
+          throw new Error(tr("主键超过可安全表示的整数范围，无法定位此行", "Primary key exceeds safe integer range; cannot target this row"));
         return `${quoteIdent(cfg.kind, pk)} = ${sqlLiteral(v, cfg.kind)}`;
       });
       stmts.push(`UPDATE ${tbl} SET ${sets.join(", ")} WHERE ${conds.join(" AND ")};`);
@@ -295,7 +307,7 @@ export default function TableDataEditor({
         }
       }
       if (colNames.length === 0) {
-        throw new Error("新增行至少需要填写一个字段值");
+        throw new Error(tr("新增行至少需要填写一个字段值", "New row must have at least one field value"));
       }
       stmts.push(`INSERT INTO ${tbl} (${colNames.join(", ")}) VALUES (${vals.join(", ")});`);
     }
@@ -389,9 +401,9 @@ export default function TableDataEditor({
   async function copyToClipboard(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text);
-      onNotice?.("info", `已复制${label}`);
+      onNotice?.("info", locale === "en" ? `Copied ${label}` : `已复制${label}`);
     } catch {
-      onNotice?.("error", "无法写入剪贴板");
+      onNotice?.("error", tr("无法写入剪贴板", "Failed to write to clipboard"));
     }
   }
 
@@ -405,7 +417,7 @@ export default function TableDataEditor({
             <Filter size={13} className="muted" />
             <input
               className="data-filter-input mono"
-              placeholder="快速 WHERE 筛选，例如：status = 1 AND id > 10（回车应用）"
+              placeholder={tr("快速 WHERE 筛选，例如：status = 1 AND id > 10（回车应用）", "Quick WHERE filter, e.g. status = 1 AND id > 10 (Enter to apply)")}
               value={filterInput}
               onChange={(e) => setFilterInput(e.target.value)}
               onKeyDown={(e) => {
@@ -418,17 +430,17 @@ export default function TableDataEditor({
               className={`btn xs ${wizardOpen ? "primary" : ""}`}
               disabled={busy || columns.length === 0}
               onClick={toggleWizard}
-              title="打开 Navicat 风格可视化筛选向导"
+              title={tr("打开 Navicat 风格可视化筛选向导", "Open visual filter wizard")}
             >
               <SlidersHorizontal size={12} />
-              筛选向导
+              {tr("筛选向导", "Filter Wizard")}
             </button>
             <button
               className="btn xs"
               disabled={busy}
               onClick={() => void onApplyQuery(filterInput, orderBy, orderDir)}
             >
-              筛选
+              {tr("筛选", "Filter")}
             </button>
             {(whereClause || orderBy) && (
               <button
@@ -441,7 +453,7 @@ export default function TableDataEditor({
                 }}
               >
                 <X size={12} />
-                重置
+                {tr("重置", "Reset")}
               </button>
             )}
           </div>
@@ -502,7 +514,7 @@ export default function TableDataEditor({
                     <input
                       className="mono"
                       value={rule.value}
-                      placeholder={rule.op === "IN" ? "逗号分隔，如 1, 2, 3" : "条件值"}
+                      placeholder={rule.op === "IN" ? tr("逗号分隔，如 1, 2, 3", "Comma-separated, e.g. 1, 2, 3") : tr("条件值", "Value")}
                       onChange={(e) =>
                         setFilterRules((prev) =>
                           prev.map((r) => (r.id === rule.id ? { ...r, value: e.target.value } : r)),
@@ -515,7 +527,7 @@ export default function TableDataEditor({
                   )}
                   <button
                     className="icon-btn"
-                    title="移除条件"
+                    title={tr("移除条件", "Remove condition")}
                     onClick={() => setFilterRules((prev) => prev.filter((r) => r.id !== rule.id))}
                   >
                     <X size={12} />
@@ -539,11 +551,11 @@ export default function TableDataEditor({
                   }
                 >
                   <Plus size={12} />
-                  添加条件
+                  {tr("添加条件", "Add Condition")}
                 </button>
                 <button className="btn xs primary" disabled={busy} onClick={applyWizardRules}>
                   <Check size={12} />
-                  应用筛选
+                  {tr("应用筛选", "Apply Filter")}
                 </button>
               </div>
             </div>
@@ -553,10 +565,12 @@ export default function TableDataEditor({
 
       <div className="rows-meta">
         <span>
-          共 {tableRows.totalRows.toLocaleString()} 行，第 {currentPage} / {totalPages.toLocaleString()} 页
-          {canEdit && <span className="muted" style={{ marginLeft: 8 }}>双击编辑 · 右键更多操作</span>}
+          {locale === "en"
+            ? `${tableRows.totalRows.toLocaleString()} rows, Page ${currentPage} / ${totalPages.toLocaleString()}`
+            : `共 ${tableRows.totalRows.toLocaleString()} 行，第 ${currentPage} / ${totalPages.toLocaleString()} 页`}
+          {canEdit && <span className="muted" style={{ marginLeft: 8 }}>{tr("双击编辑 · 右键更多操作", "Double-click to edit · Right-click for more")}</span>}
           {!canEdit && supportsRelationalEdit(cfg.kind) && !cfg.readOnly && !isView && (
-            <span className="muted" style={{ marginLeft: 8 }}>无主键表不支持行内编辑（右键可复制/查看详情）</span>
+            <span className="muted" style={{ marginLeft: 8 }}>{tr("无主键表不支持行内编辑（右键可复制/查看详情）", "Inline editing requires a primary key (right-click to copy/inspect)")}</span>
           )}
         </span>
         <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
@@ -564,7 +578,7 @@ export default function TableDataEditor({
             <>
               <button className="btn xs" disabled={busy || saving} onClick={() => addNewRow()}>
                 <Plus size={12} />
-                新增行
+                {tr("新增行", "Add Row")}
               </button>
               {hasChanges && (
                 <>
@@ -579,11 +593,11 @@ export default function TableDataEditor({
                     }}
                   >
                     <Undo2 size={12} />
-                    撤销
+                    {tr("撤销", "Undo")}
                   </button>
                   <button className="btn primary xs" disabled={saving} onClick={openPreview}>
                     <Save size={12} />
-                    预览并保存
+                    {tr("预览并保存", "Preview & Save")}
                   </button>
                 </>
               )}
@@ -594,10 +608,10 @@ export default function TableDataEditor({
               className="btn page-btn"
               onClick={() => void onImportCsv()}
               disabled={busy || saving}
-              title="从本地 CSV 文件导入数据到当前表"
+              title={tr("从本地 CSV 文件导入数据到当前表", "Import data from a local CSV file into this table")}
             >
               <Upload size={12} />
-              导入 CSV
+              {tr("导入 CSV", "Import CSV")}
             </button>
           )}
           <button
@@ -606,17 +620,17 @@ export default function TableDataEditor({
             onClick={() => void onExportCsv()}
           >
             <Download size={12} />
-            导出 CSV
+            {tr("导出 CSV", "Export CSV")}
           </button>
           {supportsRelationalEdit(cfg.kind) && (
             <button
               className="btn page-btn"
               style={{ background: "#0ea5e9", color: "#fff", border: "none" }}
-              title="导出当前表为 SQL 脚本"
+              title={tr("导出当前表为 SQL 脚本", "Export current table as SQL script")}
               onClick={onExportSql}
             >
               <Download size={12} />
-              导出 SQL
+              {tr("导出 SQL", "Export SQL")}
             </button>
           )}
           {onPageSizeChange && (
@@ -624,12 +638,12 @@ export default function TableDataEditor({
               className="page-size-select"
               value={pageSize}
               disabled={busy}
-              title="每页显示行数"
+              title={tr("每页显示行数", "Rows per page")}
               onChange={(e) => void onPageSizeChange(Number(e.target.value))}
             >
               {[50, 100, 200, 500, 1000].map((n) => (
                 <option key={n} value={n}>
-                  {n} 行/页
+                  {locale === "en" ? `${n} / page` : `${n} 行/页`}
                 </option>
               ))}
             </select>
@@ -640,7 +654,7 @@ export default function TableDataEditor({
               onClick={() => void onPageChange(currentPage - 1)}
               disabled={currentPage <= 1 || busy}
             >
-              ← 上一页
+              {tr("← 上一页", "← Prev")}
             </button>
             <input
               type="number"
@@ -660,7 +674,7 @@ export default function TableDataEditor({
               onClick={() => void onPageChange(currentPage + 1)}
               disabled={currentPage >= totalPages || busy}
             >
-              下一页 →
+              {tr("下一页 →", "Next →")}
             </button>
           </div>
         </div>
@@ -676,13 +690,13 @@ export default function TableDataEditor({
         <table>
           <thead>
             <tr>
-              {canEdit && <th style={{ width: 38 }}>操作</th>}
+              {canEdit && <th style={{ width: 38 }}>{tr("操作", "Actions")}</th>}
               {columns.map((c) => (
                 <th
                   key={c.name}
                   className={canFilter ? "sortable-th" : undefined}
                   onClick={() => handleSort(c.name)}
-                  title={canFilter ? `按 ${c.name} 排序` : undefined}
+                  title={canFilter ? (locale === "en" ? `Sort by ${c.name}` : `按 ${c.name} 排序`) : undefined}
                 >
                   <span>{c.name}</span>
                   {orderBy === c.name &&
@@ -698,7 +712,7 @@ export default function TableDataEditor({
                   <td>
                     <button
                       className="icon-btn"
-                      title="移除新增行"
+                      title={tr("移除新增行", "Remove new row")}
                       onClick={() => setNewRows((prev) => prev.filter((item) => item.id !== nr.id))}
                     >
                       <X size={13} />
@@ -713,7 +727,7 @@ export default function TableDataEditor({
                         <input
                           className="edit-input"
                           value={cell.isNull ? "" : cell.text}
-                          placeholder={cell.isNull ? "NULL" : "留空使用默认"}
+                          placeholder={cell.isNull ? "NULL" : tr("留空使用默认", "Leave blank for default")}
                           disabled={cell.isNull}
                           onChange={(e) =>
                             setNewRows((prev) =>
@@ -731,7 +745,7 @@ export default function TableDataEditor({
                             )
                           }
                         />
-                        <label className="null-toggle" title="设为 NULL">
+                        <label className="null-toggle" title={tr("设为 NULL", "Set to NULL")}>
                           <input
                             type="checkbox"
                             checked={cell.isNull}
@@ -772,7 +786,7 @@ export default function TableDataEditor({
                     <td>
                       <button
                         className="icon-btn"
-                        title={isDeleted ? "撤销删除" : "删除该行"}
+                        title={isDeleted ? tr("撤销删除", "Undo delete") : tr("删除该行", "Delete row")}
                         onClick={() =>
                           setDeletedRows((prev) => {
                             const next = new Set(prev);
@@ -831,7 +845,7 @@ export default function TableDataEditor({
                                 }
                               }}
                             />
-                            <label className="null-toggle" title="设为 NULL">
+                            <label className="null-toggle" title={tr("设为 NULL", "Set to NULL")}>
                               <input
                                 type="checkbox"
                                 checked={current.isNull}
@@ -846,11 +860,14 @@ export default function TableDataEditor({
                             </label>
                             <button
                               className="icon-btn"
-                              title="在大窗口编辑"
+                              title={tr("在大窗口编辑", "Edit in large modal")}
                               onClick={() => {
                                 setEditingCell(null);
                                 setInspectCell({
-                                  title: `${tableName}.${c.name} · 第 ${rowIdx + 1} 行`,
+                                  title:
+                                    locale === "en"
+                                      ? `${tableName}.${c.name} · Row ${rowIdx + 1}`
+                                      : `${tableName}.${c.name} · 第 ${rowIdx + 1} 行`,
                                   value: current.isNull ? null : current.text,
                                   editable: true,
                                   rowIdx,
@@ -862,7 +879,7 @@ export default function TableDataEditor({
                             </button>
                             <button
                               className="icon-btn"
-                              title="完成"
+                              title={tr("完成", "Done")}
                               onClick={() => setEditingCell(null)}
                             >
                               <Check size={12} />
@@ -876,13 +893,24 @@ export default function TableDataEditor({
                       <td
                         key={c.name}
                         className={`mono ${draft ? "cell-dirty" : ""} ${effectiveIsNull ? "cell-null" : ""}`}
-                        title={canEdit ? `${displayVal}（双击编辑，右键更多操作）` : `${displayVal}（双击查看详情）`}
+                        title={
+                          canEdit
+                            ? locale === "en"
+                              ? `${displayVal} (Double-click to edit, right-click for more)`
+                              : `${displayVal}（双击编辑，右键更多操作）`
+                            : locale === "en"
+                              ? `${displayVal} (Double-click to inspect)`
+                              : `${displayVal}（双击查看详情）`
+                        }
                         onDoubleClick={() => {
                           if (canEdit && !isDeleted) {
                             setEditingCell({ rowKey: String(rowIdx), col: c.name });
                           } else {
                             setInspectCell({
-                              title: `${tableName}.${c.name} · 第 ${rowIdx + 1} 行`,
+                              title:
+                                locale === "en"
+                                  ? `${tableName}.${c.name} · Row ${rowIdx + 1}`
+                                  : `${tableName}.${c.name} · 第 ${rowIdx + 1} 行`,
                               value: row[c.name],
                               editable: false,
                             });
@@ -924,7 +952,10 @@ export default function TableDataEditor({
             <button
               onClick={() => {
                 setInspectCell({
-                  title: `${tableName}.${col} · 第 ${rowCtx.rowIdx + 1} 行`,
+                  title:
+                    locale === "en"
+                      ? `${tableName}.${col} · Row ${rowCtx.rowIdx + 1}`
+                      : `${tableName}.${col} · 第 ${rowCtx.rowIdx + 1} 行`,
                   value: val,
                   editable: canEdit && !deletedRows.has(rowCtx.rowIdx),
                   rowIdx: rowCtx.rowIdx,
@@ -934,16 +965,16 @@ export default function TableDataEditor({
               }}
             >
               <Eye size={13} />
-              {canEdit ? "查看 / 编辑单元格详情" : "查看单元格详情 / JSON"}
+              {canEdit ? tr("查看 / 编辑单元格详情", "View / Edit Cell") : tr("查看单元格详情 / JSON", "Inspect Cell / JSON")}
             </button>
             <button
               onClick={() => {
-                void copyToClipboard(formatCell(val), "单元格值");
+                void copyToClipboard(formatCell(val), tr("单元格值", "cell value"));
                 setRowCtx(null);
               }}
             >
               <Copy size={13} />
-              复制单元格值
+              {tr("复制单元格值", "Copy Cell Value")}
             </button>
             {canEdit && !deletedRows.has(rowCtx.rowIdx) && (
               <button
@@ -959,7 +990,7 @@ export default function TableDataEditor({
                 }}
               >
                 <X size={13} />
-                将单元格设为 NULL
+                {tr("将单元格设为 NULL", "Set Cell to NULL")}
               </button>
             )}
             <div className="ctx-sep" />
@@ -970,25 +1001,25 @@ export default function TableDataEditor({
               }}
             >
               <Code2 size={13} />
-              复制整行为 INSERT SQL
+              {tr("复制整行为 INSERT SQL", "Copy Row as INSERT SQL")}
             </button>
             <button
               onClick={() => {
-                void copyToClipboard(JSON.stringify(row, null, 2), "该行 JSON");
+                void copyToClipboard(JSON.stringify(row, null, 2), tr("该行 JSON", "row JSON"));
                 setRowCtx(null);
               }}
             >
               <FileJson size={13} />
-              复制整行为 JSON
+              {tr("复制整行为 JSON", "Copy Row as JSON")}
             </button>
             <button
               onClick={() => {
-                void copyToClipboard(rowsToCsvText(colNames, [row]), "该行 CSV");
+                void copyToClipboard(rowsToCsvText(colNames, [row]), tr("该行 CSV", "row CSV"));
                 setRowCtx(null);
               }}
             >
               <Download size={13} />
-              复制整行为 CSV
+              {tr("复制整行为 CSV", "Copy Row as CSV")}
             </button>
             {canEdit && (
               <>
@@ -1000,7 +1031,7 @@ export default function TableDataEditor({
                   }}
                 >
                   <Plus size={13} />
-                  复制该行并新增
+                  {tr("复制该行并新增", "Duplicate Row")}
                 </button>
               </>
             )}
@@ -1035,7 +1066,9 @@ export default function TableDataEditor({
             <div className="modal-header">
               <h2>
                 <Eye size={17} />
-                确认提交数据变更（{previewSql.length} 条）
+                {locale === "en"
+                  ? `Confirm Data Changes (${previewSql.length} statements)`
+                  : `确认提交数据变更（${previewSql.length} 条）`}
               </h2>
               <button
                 className="icon-btn"
@@ -1048,13 +1081,16 @@ export default function TableDataEditor({
             <div className="modal-body">
               <p className="structure-warning">
                 <AlertTriangle size={16} />
-                所有变更将在单个事务中原子执行，任一条失败将全部回滚。请仔细核对以下 SQL：
+                {tr(
+                  "所有变更将在单个事务中原子执行，任一条失败将全部回滚。请仔细核对以下 SQL：",
+                  "All changes will execute atomically in a single transaction and roll back if any statement fails. Please review the SQL below carefully:",
+                )}
               </p>
               <pre className="structure-sql">{previewSql.join("\n")}</pre>
             </div>
             <div className="modal-footer">
               <button className="btn" disabled={saving} onClick={() => setPreviewSql(null)}>
-                返回编辑
+                {tr("返回编辑", "Back to Edit")}
               </button>
               <button
                 className="btn primary"
@@ -1062,7 +1098,7 @@ export default function TableDataEditor({
                 onClick={() => void confirmApply()}
               >
                 <Check size={14} />
-                {saving ? "提交中…" : "确认提交"}
+                {saving ? tr("提交中…", "Applying…") : tr("确认提交", "Confirm & Apply")}
               </button>
             </div>
           </div>

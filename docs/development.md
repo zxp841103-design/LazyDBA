@@ -1,23 +1,26 @@
 # 开发指南、工程约定与历史经验
 
-> 本文档整合了原 `docs/DEVELOPMENT_PLAN.md` 的里程碑规划与 `.workbuddy/memory/`（2026-08-20 ~ 2026-08-27）中沉淀的工程约定与排障经验。
+[English](development.en.md) | **简体中文**
+
+> 本文档整合了 LazyDBA（懒人DBA）的开发环境说明、工程约定与历史排障经验。
 
 ---
 
 ## 1. 环境与常用命令
 
 ### 前置依赖
-- Node.js ≥ 20
+- Node.js ≥ 22（支持原生 `node --test`）或 ≥ 20
 - Rust 工具链 ≥ 1.75（如国内网络受限，可使用镜像：`RUSTUP_DIST_SERVER=https://rsproxy.cn rustup toolchain install stable --profile minimal`；cargo 镜像配置在 `~/.cargo/config.toml`）
-- Tauri 2 平台依赖（macOS Xcode CLT / Windows WebView2 / Linux WebKitGTK）
+- Tauri 2 平台依赖（macOS Xcode CLT / Windows MSVC + WebView2 / Linux WebKitGTK；全纯 Rust 密码学，无需系统 OpenSSL）
 
 ### 常用开发与验证命令
 
 ```bash
 # 安装前端依赖
-npm install
+npm ci
 
-# 前端类型检查与构建（根目录执行）
+# 运行前端单元测试、类型检查与构建（根目录执行）
+npm test
 npm run build
 
 # 启动完整 Tauri 桌面开发模式（修改 Rust 命令后需重启进程生效）
@@ -29,11 +32,11 @@ npm run tauri build
 # Rust 后端编译检查（⚠️ 必须在 src-tauri 目录下执行）
 cd src-tauri && CARGO_BUILD_JOBS=1 cargo check
 
-# 运行全部后端单元测试（离线模式）
-cd src-tauri && cargo test --offline --lib
+# 运行全部后端单元测试
+cd src-tauri && cargo test --lib
 
 # 仅运行数据同步回归测试（使用临时 SQLite 文件，不连接外部数据库）
-cd src-tauri && cargo test --offline --lib sync::tests
+cd src-tauri && cargo test --lib sync::tests
 ```
 
 ---

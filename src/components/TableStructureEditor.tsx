@@ -20,6 +20,7 @@ import {
 import { backend, type ColumnInfo, type IndexInfo, type TableDetail } from "../services/backend";
 import { isMysqlCompatible, supportsRelationalEdit, type ConnectionConfig } from "../types/connection";
 import { quoteIdent } from "../utils/sqlFormat";
+import { useLocale } from "../i18n/context";
 
 export interface StructureColumn extends ColumnInfo {
   draftId: string;
@@ -53,16 +54,23 @@ function tableTargetSql(cfg: ConnectionConfig, detail: TableDetail): string {
     : quoteIdent(cfg.kind, rawName);
 }
 
-function statementsFor(cfg: ConnectionConfig, detail: TableDetail, columns: StructureColumn[]): string[] {
+function statementsFor(
+  cfg: ConnectionConfig,
+  detail: TableDetail,
+  columns: StructureColumn[],
+  tr: (zh: string, en: string) => string,
+): string[] {
   const quote = (name: string) => quoteIdent(cfg.kind, name);
   const table = tableTargetSql(cfg, detail);
   const live = columns.filter((column) => !column.removed);
-  if (!live.length) throw new Error("至少保留一个字段。");
+  if (!live.length) throw new Error(tr("至少保留一个字段。", "At least one column is required."));
   const names = new Set<string>();
   for (const column of live) {
-    if (!column.name.trim() || !column.dataType.trim()) throw new Error("字段名称和类型不能为空。");
+    if (!column.name.trim() || !column.dataType.trim())
+      throw new Error(tr("字段名称和类型不能为空。", "Column name and data type cannot be empty."));
     const name = cfg.kind === "postgres" ? column.name : column.name.toLowerCase();
-    if (names.has(name)) throw new Error(`字段名称重复：${column.name}`);
+    if (names.has(name))
+      throw new Error(tr(`字段名称重复：${column.name}`, `Duplicate column name: ${column.name}`));
     names.add(name);
   }
   const statements: string[] = [];
@@ -84,17 +92,33 @@ function statementsFor(cfg: ConnectionConfig, detail: TableDetail, columns: Stru
       if (column.dataType !== original.dataType) statements.push(`${alter} ALTER COLUMN ${name} TYPE ${column.dataType};`);
       if (column.nullable !== original.nullable) statements.push(`${alter} ALTER COLUMN ${name} ${column.nullable ? "DROP" : "SET"} NOT NULL;`);
     } else if (column.dataType !== original.dataType || column.nullable !== original.nullable) {
-      throw new Error("此数据库的已有字段不支持在此直接修改类型和可空属性，请使用 SQL 编辑器。");
+      throw new Error(
+        tr(
+          "此数据库的已有字段不支持在此直接修改类型和可空属性，请使用 SQL 编辑器。",
+          "Modifying type or nullability of existing columns is not supported here for this database; please use the SQL Editor.",
+        ),
+      );
     }
     if ((column.defaultValue ?? "") !== (original.defaultValue ?? "")) {
-      if (cfg.kind === "sqlite") throw new Error("SQLite 不支持直接修改已有字段默认值。");
+      if (cfg.kind === "sqlite")
+        throw new Error(
+          tr(
+            "SQLite 不支持直接修改已有字段默认值。",
+            "SQLite does not support altering the default value of an existing column directly.",
+          ),
+        );
       statements.push(
         `${alter} ALTER COLUMN ${name} ${column.defaultValue?.trim() ? `SET DEFAULT ${column.defaultValue.trim()}` : "DROP DEFAULT"};`,
       );
     }
     if (column.name !== original.name) {
       if (columns.some((other) => other.original?.name === column.name && other.draftId !== column.draftId))
-        throw new Error("不能直接使用其他已有字段的名称，请分步重命名。");
+        throw new Error(
+          tr(
+            "不能直接使用其他已有字段的名称，请分步重命名。",
+            "Cannot reuse another existing column's name directly; rename in separate steps.",
+          ),
+        );
       statements.push(`${alter} RENAME COLUMN ${name} TO ${quote(column.name)};`);
     }
   }
@@ -113,6 +137,7 @@ export default function TableStructureEditor({
   operation,
   onOperation,
 }: Props) {
+  const { tr, locale } = useLocale();
   const [subTab, setSubTab] = useState<StructureSubTab>(initialSubTab);
   const [preview, setPreview] = useState<string[] | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -182,7 +207,7 @@ export default function TableStructureEditor({
   let validation = "";
   if (!readOnly) {
     try {
-      statements = statementsFor(cfg, detail, columns);
+      statements = statementsFor(cfg, detail, columns, tr);
     } catch (issue) {
       validation = String(issue).replace(/^Error: /, "");
     }
@@ -202,7 +227,7 @@ export default function TableStructureEditor({
       setError("");
       setDdlText(null);
     } catch (issue) {
-      setError(`刷新失败：${issue}`);
+      setError(locale === "en" ? `Refresh failed: ${issue}` : `刷新失败：${issue}`);
       onOperation("refresh");
     }
   };
@@ -228,7 +253,11 @@ export default function TableStructureEditor({
       await onReload();
       onOperation(undefined);
     } catch (issue) {
-      setError(`变更已保存，但刷新失败，请勿重复执行：${issue}`);
+      setError(
+        locale === "en"
+          ? `Changes saved, but refresh failed. Do not re-run: ${issue}`
+          : `变更已保存，但刷新失败，请勿重复执行：${issue}`,
+      );
       onOperation("refresh");
     }
   };
@@ -274,7 +303,14 @@ export default function TableStructureEditor({
         : cfg.kind === "postgres" && detail.table.schema
           ? `DROP INDEX ${quoteIdent("postgres", detail.table.schema)}.${qIdx};`
           : `DROP INDEX ${qIdx};`;
-    if (!window.confirm(`确认删除索引「${idx.name}」？\n\n将执行：\n${sql}`)) return;
+    if (
+      !window.confirm(
+        locale === "en"
+          ? `Drop index "${idx.name}"?\n\nWill execute:\n${sql}`
+          : `确认删除索引「${idx.name}」？\n\n将执行：\n${sql}`,
+      )
+    )
+      return;
     setIndexBusy(true);
     setIndexError("");
     try {
@@ -302,7 +338,7 @@ export default function TableStructureEditor({
           onClick={() => setSubTab("columns")}
         >
           <Columns size={13} />
-          字段
+          {tr("字段", "Columns")}
           <span className="tab-badge">{columns.filter((c) => !c.removed).length}</span>
         </button>
         <button
@@ -310,7 +346,7 @@ export default function TableStructureEditor({
           onClick={() => setSubTab("indexes")}
         >
           <Key size={13} />
-          索引
+          {tr("索引", "Indexes")}
           <span className="tab-badge">{detail.indexes.length}</span>
         </button>
         <button
@@ -318,7 +354,7 @@ export default function TableStructureEditor({
           onClick={() => setSubTab("foreignKeys")}
         >
           <Link2 size={13} />
-          外键
+          {tr("外键", "Foreign Keys")}
           <span className="tab-badge">{foreignKeys.length}</span>
         </button>
         {cfg.kind !== "redis" && (
@@ -336,7 +372,9 @@ export default function TableStructureEditor({
       {subTab === "columns" && (
         <>
           <div className="structure-toolbar">
-            <strong>字段 · {columns.filter((column) => !column.removed).length}</strong>
+            <strong>
+              {tr("字段", "Columns")} · {columns.filter((column) => !column.removed).length}
+            </strong>
             {!readOnly && (
               <>
                 <button
@@ -357,20 +395,24 @@ export default function TableStructureEditor({
                   }
                 >
                   <Plus size={13} />
-                  添加字段
+                  {tr("添加字段", "Add Column")}
                 </button>
                 <button
                   className="btn xs"
                   disabled={!draft || saving}
                   onClick={() => {
-                    if (window.confirm("确认放弃当前表尚未保存的结构修改？")) {
+                    if (
+                      window.confirm(
+                        tr("确认放弃当前表尚未保存的结构修改？", "Discard unsaved structure changes for this table?"),
+                      )
+                    ) {
                       onDraft(undefined);
                       setError("");
                     }
                   }}
                 >
                   <Undo2 size={13} />
-                  撤销修改
+                  {tr("撤销修改", "Discard Changes")}
                 </button>
                 <button
                   className="btn primary xs"
@@ -381,7 +423,8 @@ export default function TableStructureEditor({
                   }}
                 >
                   <Save size={13} />
-                  预览并保存{statements.length ? ` (${statements.length})` : ""}
+                  {tr("预览并保存", "Preview & Save")}
+                  {statements.length ? ` (${statements.length})` : ""}
                 </button>
               </>
             )}
@@ -389,24 +432,40 @@ export default function TableStructureEditor({
               className="btn xs"
               disabled={saving}
               onClick={() => {
-                if (!draft || window.confirm("刷新会放弃当前修改，是否继续？")) void reload();
+                if (
+                  !draft ||
+                  window.confirm(tr("刷新会放弃当前修改，是否继续？", "Refreshing will discard unsaved changes. Continue?"))
+                )
+                  void reload();
               }}
             >
               <RefreshCw size={13} />
-              刷新
+              {tr("刷新", "Refresh")}
             </button>
           </div>
           <p className="structure-help">
             {readOnly
               ? cfg.readOnly
-                ? "当前连接处于只读模式，禁止修改表结构。"
-                : "当前对象仅支持查看。"
+                ? tr("当前连接处于只读模式，禁止修改表结构。", "This connection is read-only; modifying table structure is disabled.")
+                : tr("当前对象仅支持查看。", "This object is view-only.")
               : isMysqlCompatible(cfg.kind)
-                ? "支持添加、删除、重命名字段和修改默认值；已有字段的类型与可空属性只读，避免覆盖注释、排序规则和生成列定义。"
+                ? tr(
+                    "支持添加、删除、重命名字段和修改默认值；已有字段的类型与可空属性只读，避免覆盖注释、排序规则和生成列定义。",
+                    "Supports adding, dropping, renaming columns, and changing defaults; type and nullability of existing columns are read-only to avoid overwriting comments, collations, or generated definitions.",
+                  )
                 : cfg.kind === "sqlite"
-                  ? "支持添加、删除和重命名字段；SQLite 已有字段的类型、可空和默认值只读。"
-                  : "支持添加、删除字段，以及修改名称、类型、可空和默认值。类型转换或约束不兼容时，数据库将拒绝变更。"}{" "}
-            默认值填写 SQL 表达式（如 0、'文本'、CURRENT_TIMESTAMP），清空表示移除默认值。
+                  ? tr(
+                      "支持添加、删除和重命名字段；SQLite 已有字段的类型、可空和默认值只读。",
+                      "Supports adding, dropping, and renaming columns; type, nullability, and defaults of existing SQLite columns are read-only.",
+                    )
+                  : tr(
+                      "支持添加、删除字段，以及修改名称、类型、可空和默认值。类型转换或约束不兼容时，数据库将拒绝变更。",
+                      "Supports adding, dropping, and modifying column names, types, nullability, and defaults. Incompatible type casts or constraints will be rejected by the database.",
+                    )}{" "}
+            {tr(
+              "默认值填写 SQL 表达式（如 0、'文本'、CURRENT_TIMESTAMP），清空表示移除默认值。",
+              "Enter a SQL expression for default value (e.g. 0, 'text', CURRENT_TIMESTAMP); leave empty to drop the default.",
+            )}
           </p>
           {(validation || error) && (
             <p className="group-error" role="alert">
@@ -415,19 +474,22 @@ export default function TableStructureEditor({
           )}
           {requiresRefresh && (
             <p className="group-error" role="alert">
-              执行结果需要重新核对，请先点击「刷新」获取最新表结构，再重新编辑。刷新将清除旧草稿。
+              {tr(
+                "执行结果需要重新核对，请先点击「刷新」获取最新表结构，再重新编辑。刷新将清除旧草稿。",
+                "Execution result needs verification. Click \"Refresh\" to fetch the latest structure before editing again. Refreshing will clear old drafts.",
+              )}
             </p>
           )}
           <div className="table-wrap">
             <table className="info-table structure-table">
               <thead>
                 <tr>
-                  <th>状态</th>
-                  <th>字段名</th>
-                  <th>类型</th>
-                  <th>可空</th>
-                  <th>默认值</th>
-                  <th>操作</th>
+                  <th>{tr("状态", "Status")}</th>
+                  <th>{tr("字段名", "Column Name")}</th>
+                  <th>{tr("类型", "Type")}</th>
+                  <th>{tr("可空", "Nullable")}</th>
+                  <th>{tr("默认值", "Default")}</th>
+                  <th>{tr("操作", "Actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -446,21 +508,21 @@ export default function TableStructureEditor({
                           {column.isPrimaryKey ? <Key size={13} style={{ color: "#d97706" }} /> : null}
                           {column.isForeignKey ? <Link2 size={13} style={{ color: "#0284c7" }} /> : null}
                           {column.removed
-                            ? "待删除"
+                            ? tr("待删除", "To Drop")
                             : !column.original
-                              ? "新增"
+                              ? tr("新增", "Added")
                               : column.name !== column.original.name ||
                                   column.dataType !== column.original.dataType ||
                                   column.nullable !== column.original.nullable ||
                                   (column.defaultValue ?? "") !== (column.original.defaultValue ?? "")
-                                ? "已修改"
+                                ? tr("已修改", "Modified")
                                 : ""}
                         </span>
                       </td>
                       <td>
                         <input
                           className="edit-input"
-                          aria-label="字段名"
+                          aria-label={tr("字段名", "Column name")}
                           value={column.name}
                           disabled={disabled}
                           onChange={(event) => change(column.draftId, { name: event.target.value })}
@@ -469,7 +531,11 @@ export default function TableStructureEditor({
                       <td>
                         <input
                           className="edit-input"
-                          aria-label={`${column.name || "新字段"}的类型`}
+                          aria-label={
+                            locale === "en"
+                              ? `Type of ${column.name || "new column"}`
+                              : `${column.name || "新字段"}的类型`
+                          }
                           value={column.dataType}
                           disabled={disabled || definitionLocked || generated}
                           onChange={(event) => change(column.draftId, { dataType: event.target.value })}
@@ -478,7 +544,11 @@ export default function TableStructureEditor({
                       <td>
                         <input
                           type="checkbox"
-                          aria-label={`${column.name || "新字段"}允许为空`}
+                          aria-label={
+                            locale === "en"
+                              ? `${column.name || "new column"} nullable`
+                              : `${column.name || "新字段"}允许为空`
+                          }
                           checked={column.nullable}
                           disabled={disabled || definitionLocked || column.isPrimaryKey || generated}
                           onChange={(event) => change(column.draftId, { nullable: event.target.checked })}
@@ -487,10 +557,14 @@ export default function TableStructureEditor({
                       <td>
                         <input
                           className="edit-input"
-                          aria-label={`${column.name || "新字段"}的默认值`}
+                          aria-label={
+                            locale === "en"
+                              ? `Default value of ${column.name || "new column"}`
+                              : `${column.name || "新字段"}的默认值`
+                          }
                           value={column.defaultValue ?? ""}
                           disabled={disabled || (!!column.original && cfg.kind === "sqlite") || generated}
-                          placeholder="无默认值"
+                          placeholder={tr("无默认值", "No default")}
                           onChange={(event) => change(column.draftId, { defaultValue: event.target.value })}
                         />
                       </td>
@@ -498,8 +572,12 @@ export default function TableStructureEditor({
                         {!readOnly && (
                           <button
                             className="icon-btn"
-                            title={column.removed ? "恢复字段" : "删除字段"}
-                            aria-label={`${column.removed ? "恢复" : "删除"}字段 ${column.name}`}
+                            title={column.removed ? tr("恢复字段", "Restore column") : tr("删除字段", "Drop column")}
+                            aria-label={
+                              locale === "en"
+                                ? `${column.removed ? "Restore" : "Drop"} column ${column.name}`
+                                : `${column.removed ? "恢复" : "删除"}字段 ${column.name}`
+                            }
                             disabled={saving || requiresRefresh || column.isPrimaryKey}
                             onClick={() =>
                               column.original
@@ -524,7 +602,9 @@ export default function TableStructureEditor({
       {subTab === "indexes" && (
         <div>
           <div className="structure-toolbar">
-            <strong>索引 · {detail.indexes.length}</strong>
+            <strong>
+              {tr("索引", "Indexes")} · {detail.indexes.length}
+            </strong>
             {!readOnly && (
               <button
                 className="btn xs primary"
@@ -538,12 +618,12 @@ export default function TableStructureEditor({
                 }}
               >
                 <Plus size={13} />
-                新建索引
+                {tr("新建索引", "New Index")}
               </button>
             )}
             <button className="btn xs" disabled={saving || indexBusy} onClick={() => void reload()}>
               <RefreshCw size={13} />
-              刷新
+              {tr("刷新", "Refresh")}
             </button>
           </div>
           {indexError && (
@@ -554,17 +634,17 @@ export default function TableStructureEditor({
           {detail.indexes.length === 0 ? (
             <div className="empty-hint" style={{ padding: 28 }}>
               <Key size={22} />
-              <p>当前表暂无索引</p>
+              <p>{tr("当前表暂无索引", "No indexes on this table")}</p>
             </div>
           ) : (
             <div className="table-wrap">
               <table className="info-table">
                 <thead>
                   <tr>
-                    <th>索引名称</th>
-                    <th>包含列</th>
-                    <th>类型</th>
-                    {!readOnly && <th style={{ width: 64 }}>操作</th>}
+                    <th>{tr("索引名称", "Index Name")}</th>
+                    <th>{tr("包含列", "Columns")}</th>
+                    <th>{tr("类型", "Type")}</th>
+                    {!readOnly && <th style={{ width: 64 }}>{tr("操作", "Actions")}</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -574,11 +654,11 @@ export default function TableStructureEditor({
                       <td className="mono">{idx.columns.join(", ")}</td>
                       <td>
                         {idx.isPrimary ? (
-                          <span className="badge-primary">主键</span>
+                          <span className="badge-primary">{tr("主键", "Primary")}</span>
                         ) : idx.isUnique ? (
-                          <span className="badge-info">唯一</span>
+                          <span className="badge-info">{tr("唯一", "Unique")}</span>
                         ) : (
-                          <span className="badge-muted">普通</span>
+                          <span className="badge-muted">{tr("普通", "Normal")}</span>
                         )}
                       </td>
                       {!readOnly && (
@@ -586,7 +666,13 @@ export default function TableStructureEditor({
                           <button
                             className="icon-btn danger"
                             disabled={idx.isPrimary || indexBusy}
-                            title={idx.isPrimary ? "主键索引不可直接删除" : `删除索引 ${idx.name}`}
+                            title={
+                              idx.isPrimary
+                                ? tr("主键索引不可直接删除", "Primary key index cannot be dropped directly")
+                                : locale === "en"
+                                  ? `Drop index ${idx.name}`
+                                  : `删除索引 ${idx.name}`
+                            }
                             onClick={() => void handleDropIndex(idx)}
                           >
                             <Trash2 size={13} />
@@ -606,26 +692,28 @@ export default function TableStructureEditor({
       {subTab === "foreignKeys" && (
         <div>
           <div className="structure-toolbar">
-            <strong>外键约束 · {foreignKeys.length}</strong>
+            <strong>
+              {tr("外键约束", "Foreign Keys")} · {foreignKeys.length}
+            </strong>
             <button className="btn xs" disabled={saving} onClick={() => void reload()}>
               <RefreshCw size={13} />
-              刷新
+              {tr("刷新", "Refresh")}
             </button>
           </div>
           {foreignKeys.length === 0 ? (
             <div className="empty-hint" style={{ padding: 28 }}>
               <Link2 size={22} />
-              <p>当前表未定义外键约束</p>
+              <p>{tr("当前表未定义外键约束", "No foreign keys defined on this table")}</p>
             </div>
           ) : (
             <div className="table-wrap">
               <table className="info-table">
                 <thead>
                   <tr>
-                    <th>约束名</th>
-                    <th>本表列</th>
-                    <th>引用表</th>
-                    <th>引用列</th>
+                    <th>{tr("约束名", "Constraint")}</th>
+                    <th>{tr("本表列", "Column(s)")}</th>
+                    <th>{tr("引用表", "Referenced Table")}</th>
+                    <th>{tr("引用列", "Referenced Column(s)")}</th>
                     <th>ON UPDATE</th>
                     <th>ON DELETE</th>
                   </tr>
@@ -652,7 +740,9 @@ export default function TableStructureEditor({
       {subTab === "ddl" && (
         <div>
           <div className="structure-toolbar">
-            <strong>DDL 定义 · {detail.table.name}</strong>
+            <strong>
+              {tr("DDL 定义", "DDL Definition")} · {detail.table.name}
+            </strong>
             <button
               className="btn xs"
               disabled={!ddlText}
@@ -664,7 +754,7 @@ export default function TableStructureEditor({
               }}
             >
               {ddlCopied ? <Check size={13} /> : <Copy size={13} />}
-              {ddlCopied ? "已复制" : "复制 DDL"}
+              {ddlCopied ? tr("已复制", "Copied") : tr("复制 DDL", "Copy DDL")}
             </button>
             {onLoadSql && (
               <button
@@ -673,25 +763,25 @@ export default function TableStructureEditor({
                 onClick={() => ddlText && onLoadSql(ddlText)}
               >
                 <SquareTerminal size={13} />
-                载入 SQL 编辑器
+                {tr("载入 SQL 编辑器", "Load in SQL Editor")}
               </button>
             )}
             <button className="btn xs" disabled={ddlLoading} onClick={() => void loadDdl()}>
               <RefreshCw size={13} />
-              刷新
+              {tr("刷新", "Refresh")}
             </button>
           </div>
           {ddlLoading ? (
             <div className="loading-hint" style={{ padding: 24 }}>
               <Loader2 className="spin" size={16} />
-              正在读取 DDL…
+              {tr("正在读取 DDL…", "Loading DDL…")}
             </div>
           ) : ddlError ? (
             <p className="group-error" role="alert">
-              读取 DDL 失败：{ddlError}
+              {locale === "en" ? `Failed to load DDL: ${ddlError}` : `读取 DDL 失败：${ddlError}`}
             </p>
           ) : (
-            <pre className="structure-sql ddl-code-block">{ddlText || "-- 暂无 DDL"}</pre>
+            <pre className="structure-sql ddl-code-block">{ddlText || tr("-- 暂无 DDL", "-- No DDL available")}</pre>
           )}
         </div>
       )}
@@ -729,19 +819,27 @@ export default function TableStructureEditor({
             <div className="modal-header">
               <h2 id="structure-preview-title">
                 <Eye size={17} />
-                确认表结构变更
+                {tr("确认表结构变更", "Confirm Structure Changes")}
               </h2>
-              <button className="icon-btn" aria-label="关闭预览" disabled={saving} onClick={() => setPreview(null)}>
+              <button
+                className="icon-btn"
+                aria-label={tr("关闭预览", "Close preview")}
+                disabled={saving}
+                onClick={() => setPreview(null)}
+              >
                 <X size={16} />
               </button>
             </div>
             <div className="modal-body">
               <p className="structure-warning">
                 <AlertTriangle size={16} />
-                删除字段将永久丢失该列数据。请先备份。
+                {tr("删除字段将永久丢失该列数据。请先备份。", "Dropping a column permanently deletes its data. Please back up first.")}
                 {isMysqlCompatible(cfg.kind)
-                  ? "MySQL 兼容库 DDL 可能逐条提交，失败时可能部分生效。"
-                  : "变更在事务中执行，失败将回滚。"}
+                  ? tr(
+                      "MySQL 兼容库 DDL 可能逐条提交，失败时可能部分生效。",
+                      " MySQL-compatible DDL may commit per statement and partially apply on failure.",
+                    )
+                  : tr("变更在事务中执行，失败将回滚。", " Changes run in a transaction and roll back on failure.")}
               </p>
               <p className="muted">
                 {cfg.name} / {detail.table.schema ? `${detail.table.schema}.` : ""}
@@ -756,16 +854,16 @@ export default function TableStructureEditor({
                   disabled={saving}
                   onChange={(event) => setConfirmed(event.target.checked)}
                 />
-                我已检查 SQL，了解结构和数据变更风险
+                {tr("我已检查 SQL，了解结构和数据变更风险", "I have reviewed the SQL and understand the risks to structure and data")}
               </label>
             </div>
             <div className="modal-footer">
               <button className="btn" disabled={saving} onClick={() => setPreview(null)}>
-                返回编辑
+                {tr("返回编辑", "Back to Edit")}
               </button>
               <button className="btn primary" disabled={!confirmed || saving} onClick={() => void apply()}>
                 <Check size={14} />
-                {saving ? "执行中…" : "确认执行"}
+                {saving ? tr("执行中…", "Executing…") : tr("确认执行", "Confirm & Execute")}
               </button>
             </div>
           </div>
@@ -779,7 +877,7 @@ export default function TableStructureEditor({
             <div className="modal-header">
               <h2>
                 <Key size={16} />
-                新建索引 · {detail.table.name}
+                {tr("新建索引", "New Index")} · {detail.table.name}
               </h2>
               <button className="icon-btn" disabled={indexBusy} onClick={() => setNewIndexOpen(false)}>
                 <X size={16} />
@@ -787,12 +885,12 @@ export default function TableStructureEditor({
             </div>
             <div className="modal-body">
               <label className="field">
-                索引名称 *
+                {tr("索引名称 *", "Index Name *")}
                 <input
                   autoFocus
                   value={indexName}
                   onChange={(e) => setIndexName(e.target.value)}
-                  placeholder="例如：idx_users_email"
+                  placeholder={tr("例如：idx_users_email", "e.g. idx_users_email")}
                 />
               </label>
               <label className="field check-field" style={{ marginTop: 10 }}>
@@ -801,11 +899,11 @@ export default function TableStructureEditor({
                   checked={indexUnique}
                   onChange={(e) => setIndexUnique(e.target.checked)}
                 />
-                唯一索引（UNIQUE）
+                {tr("唯一索引（UNIQUE）", "Unique Index (UNIQUE)")}
               </label>
               <div style={{ marginTop: 10 }}>
                 <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-                  选择索引列（按勾选顺序组合）：
+                  {tr("选择索引列（按勾选顺序组合）：", "Select index columns (combined in selection order):")}
                 </div>
                 <div className="index-col-picker">
                   {detail.columns.map((c) => {
@@ -841,7 +939,7 @@ export default function TableStructureEditor({
             </div>
             <div className="modal-footer">
               <button className="btn" disabled={indexBusy} onClick={() => setNewIndexOpen(false)}>
-                取消
+                {tr("取消", "Cancel")}
               </button>
               <button
                 className="btn primary"
@@ -849,7 +947,7 @@ export default function TableStructureEditor({
                 onClick={() => void handleCreateIndex()}
               >
                 <Check size={14} />
-                {indexBusy ? "创建中…" : "确认创建"}
+                {indexBusy ? tr("创建中…", "Creating…") : tr("确认创建", "Create Index")}
               </button>
             </div>
           </div>

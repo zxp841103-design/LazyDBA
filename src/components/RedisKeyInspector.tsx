@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Clock, Key, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { backend, type RedisKeyDetail } from "../services/backend";
 import type { ConnectionConfig } from "../types/connection";
+import { useLocale } from "../i18n/context";
 
 interface Props {
   cfg: ConnectionConfig;
@@ -14,6 +15,7 @@ type HashRow = { field: string; value: string };
 type ZSetRow = { member: string; score: string };
 
 export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Props) {
+  const { tr, locale } = useLocale();
   const [detail, setDetail] = useState<RedisKeyDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -67,13 +69,25 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
 
   async function handleSave() {
     if (!detail || readOnly || saving || loading || detail.key !== keyName) return;
-    if (cfg.env === "prod" && !window.confirm(`当前为生产环境（PROD），确认保存对 Redis Key「${keyName}」的修改吗？`)) {
+    if (
+      cfg.env === "prod" &&
+      !window.confirm(
+        locale === "en"
+          ? `Production environment (PROD). Save changes to Redis key "${keyName}"?`
+          : `当前为生产环境（PROD），确认保存对 Redis Key「${keyName}」的修改吗？`,
+      )
+    ) {
       return;
     }
     const parsedTtl = Number(ttlInput.trim());
     const ttlChanged = ttlInput.trim() !== String(detail.ttl);
     if (ttlChanged && (!Number.isSafeInteger(parsedTtl) || (parsedTtl !== -1 && parsedTtl < 1))) {
-      setError("TTL 请输入正整数秒数，或用 -1 表示永不过期");
+      setError(
+        tr(
+          "TTL 请输入正整数秒数，或用 -1 表示永不过期",
+          "TTL must be a positive integer in seconds, or -1 for no expiration",
+        ),
+      );
       return;
     }
     let payload: unknown = strVal;
@@ -83,7 +97,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
       payload = listItems;
     } else if (detail.keyType === "zset") {
       if (zsetRows.some((row) => !row.score.trim() || !Number.isFinite(Number(row.score)))) {
-        setError("每个成员的分数都必须是有效数字");
+        setError(tr("每个成员的分数都必须是有效数字", "Every member score must be a valid number"));
         return;
       }
       payload = zsetRows.map((r) => ({
@@ -96,11 +110,20 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
     setError("");
     try {
       await backend.redisKeyUpdate(cfg, keyName, detail.keyType, detail.value, payload, ttlChanged ? parsedTtl : undefined);
-      onLog(`-- Redis 更新 ${detail.keyType} "${keyName}" (TTL=${parsedTtl})`, true);
+      onLog(
+        locale === "en"
+          ? `-- Redis update ${detail.keyType} "${keyName}" (TTL=${parsedTtl})`
+          : `-- Redis 更新 ${detail.keyType} "${keyName}" (TTL=${parsedTtl})`,
+        true,
+      );
       await load();
     } catch (e) {
       setError(String(e));
-      onLog(`-- Redis 更新 "${keyName}"`, false, String(e));
+      onLog(
+        locale === "en" ? `-- Redis update "${keyName}"` : `-- Redis 更新 "${keyName}"`,
+        false,
+        String(e),
+      );
     } finally {
       setSaving(false);
     }
@@ -108,7 +131,13 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
 
   async function handleDelete() {
     if (cfg.readOnly || saving) return;
-    if (!window.confirm(`确认删除 Redis Key「${keyName}」？此操作不可撤销。`)) return;
+    if (
+      !window.confirm(
+        locale === "en"
+          ? `Delete Redis key "${keyName}"? This action cannot be undone.`
+          : `确认删除 Redis Key「${keyName}」？此操作不可撤销。`,
+      )
+    ) return;
     setSaving(true);
     setError("");
     try {
@@ -124,7 +153,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
   }
 
   if (loading && !detail) {
-    return <div className="loading-hint">正在读取 Redis Key 详情…</div>;
+    return <div className="loading-hint">{tr("正在读取 Redis Key 详情…", "Loading Redis key details…")}</div>;
   }
 
   return (
@@ -134,10 +163,17 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
           <Key size={14} />
           <span className="mono">{keyName}</span>
           {detail && <span className="badge-info">{detail.keyType.toUpperCase()}</span>}
-          {detail && <span className="muted">大小：{detail.size}</span>}
+          {detail && (
+            <span className="muted">
+              {locale === "en" ? `Size: ${detail.size}` : `大小：${detail.size}`}
+            </span>
+          )}
         </div>
         <div className="redis-inspector-actions">
-          <label className="redis-ttl-box" title="剩余过期时间（秒），-1 表示永不过期">
+          <label
+            className="redis-ttl-box"
+            title={tr("剩余过期时间（秒），-1 表示永不过期", "Remaining TTL in seconds (-1 means never expires)")}
+          >
             <Clock size={12} />
             TTL(s)
             <input
@@ -151,24 +187,30 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
           </label>
           <button className="btn xs" disabled={loading || saving} onClick={() => void load()}>
             <RefreshCw size={12} />
-            刷新
+            {tr("刷新", "Refresh")}
           </button>
           {!readOnly && detail && ["string", "hash", "list", "set", "zset"].includes(detail.keyType) && (
             <button className="btn primary xs" disabled={saving} onClick={() => void handleSave()}>
               <Save size={12} />
-              {saving ? "保存中…" : "保存"}
+              {saving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
             </button>
           )}
           {!cfg.readOnly && (
             <button className="btn danger xs" disabled={saving} onClick={() => void handleDelete()}>
               <Trash2 size={12} />
-              删除 Key
+              {tr("删除 Key", "Delete Key")}
             </button>
           )}
         </div>
       </div>
 
-      {partial && <p className="muted">当前集合共 {detail?.size} 个成员，仅展示部分数据。编辑完整集合请使用 Redis 命令。</p>}
+      {partial && (
+        <p className="muted">
+          {locale === "en"
+            ? `This collection has ${detail?.size} items; only a subset is shown. Use Redis commands to edit the full collection.`
+            : `当前集合共 ${detail?.size} 个成员，仅展示部分数据。编辑完整集合请使用 Redis 命令。`}
+        </p>
+      )}
       {error && (
         <p className="group-error" role="alert">
           {error}
@@ -194,7 +236,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
               onClick={() => setHashRows((prev) => [...prev, { field: "", value: "" }])}
             >
               <Plus size={12} />
-              添加 Field
+              {tr("添加 Field", "Add Field")}
             </button>
           )}
           <div className="table-wrap">
@@ -203,7 +245,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
                 <tr>
                   <th>Field</th>
                   <th>Value</th>
-                  {!readOnly && <th style={{ width: 44 }}>操作</th>}
+                  {!readOnly && <th style={{ width: 44 }}>{tr("操作", "Action")}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -260,7 +302,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
               onClick={() => setListItems((prev) => [...prev, ""])}
             >
               <Plus size={12} />
-              添加元素
+              {tr("添加元素", "Add Item")}
             </button>
           )}
           <div className="table-wrap">
@@ -268,8 +310,8 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
               <thead>
                 <tr>
                   <th style={{ width: 64 }}>#</th>
-                  <th>元素值</th>
-                  {!readOnly && <th style={{ width: 44 }}>操作</th>}
+                  <th>{tr("元素值", "Value")}</th>
+                  {!readOnly && <th style={{ width: 44 }}>{tr("操作", "Action")}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -315,7 +357,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
               onClick={() => setZsetRows((prev) => [...prev, { member: "", score: "0" }])}
             >
               <Plus size={12} />
-              添加成员
+              {tr("添加成员", "Add Member")}
             </button>
           )}
           <div className="table-wrap">
@@ -324,7 +366,7 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
                 <tr>
                   <th style={{ width: 120 }}>Score</th>
                   <th>Member</th>
-                  {!readOnly && <th style={{ width: 44 }}>操作</th>}
+                  {!readOnly && <th style={{ width: 44 }}>{tr("操作", "Action")}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -375,7 +417,11 @@ export default function RedisKeyInspector({ cfg, keyName, onDeleted, onLog }: Pr
 
       {detail && !["string", "hash", "list", "set", "zset"].includes(detail.keyType) && (
         <div className="empty-hint">
-          <p>Key 类型为「{detail.keyType}」，请使用上方 Redis 命令区查看或操作。</p>
+          <p>
+            {locale === "en"
+              ? `Key type is "${detail.keyType}". Use the Redis command editor above to view or modify it.`
+              : `Key 类型为「${detail.keyType}」，请使用上方 Redis 命令区查看或操作。`}
+          </p>
         </div>
       )}
     </div>
