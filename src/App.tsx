@@ -880,7 +880,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `dbconnector-connections-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `lazydba-connections-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
       setNotice({
@@ -2198,7 +2198,7 @@ export default function App() {
       <header className="topbar">
         <span className="logo">
           <Database size={18} />
-          DBC
+          LazyDBA
         </span>
         <span className="sub">
           {t(locale, "appSubtitle")}{memTap ? ` · ${memTap}` : ""}

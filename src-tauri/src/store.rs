@@ -377,14 +377,21 @@ impl StoreState {
     let mut master_seeds = vec![current_seed];
     let mut legacy_keys = vec![current_legacy];
 
-    // 若从旧版 identifier (com.dbconnector.app) 迁移到 com.dbconnector.desktop，保留旧路径派生密钥用于解密历史密文
+    // 若从旧版 identifier (com.dbconnector.desktop / com.dbconnector.app) 迁移到 com.lazydba.desktop，
+    // 保留旧路径派生密钥用于解密历史 v2/v1 密文
     if let (Some(parent), Some(file_name)) = (db_path.parent(), db_path.file_name()) {
-      if parent.file_name().and_then(|n| n.to_str()) == Some("com.dbconnector.desktop") {
+      let cur_name = parent.file_name().and_then(|n| n.to_str());
+      if matches!(cur_name, Some("com.lazydba.desktop") | Some("com.dbconnector.desktop")) {
         if let Some(grandparent) = parent.parent() {
-          let legacy_db_path = grandparent.join("com.dbconnector.app").join(file_name);
-          let (old_seed, old_legacy) = derive_path_seeds(&legacy_db_path);
-          master_seeds.push(old_seed);
-          legacy_keys.push(old_legacy);
+          for legacy_dir_name in ["com.dbconnector.desktop", "com.dbconnector.app"] {
+            if cur_name == Some(legacy_dir_name) {
+              continue;
+            }
+            let legacy_db_path = grandparent.join(legacy_dir_name).join(file_name);
+            let (old_seed, old_legacy) = derive_path_seeds(&legacy_db_path);
+            master_seeds.push(old_seed);
+            legacy_keys.push(old_legacy);
+          }
         }
       }
     }

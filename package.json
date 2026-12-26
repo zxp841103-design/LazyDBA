@@ -1,10 +1,10 @@
 {
-  "name": "dbconnector",
+  "name": "lazydba",
   "private": true,
   "version": "0.1.0",
-  "description": "Lightweight cross-platform desktop database client built with Tauri 2, Rust, and React.",
+  "description": "LazyDBA (懒人DBA) — Lightweight cross-platform desktop database client built with Tauri 2, Rust, and React.",
   "license": "MIT",
-  "author": "DB Connector Contributors",
+  "author": "LazyDBA Contributors",
   "repository": {
     "type": "git",
     "url": "https://github.com/zxp841103-design/LazyDBA.git"

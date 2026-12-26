@@ -1,4 +1,4 @@
-# DB Connector
+# LazyDBA (懒人DBA)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -90,7 +90,7 @@ npm run tauri build
 ### Unsigned Community Builds (First Launch)
 If you install an unsigned binary from GitHub Releases:
 - **Windows (SmartScreen)**: Click **More info → Run anyway**.
-- **macOS (Gatekeeper)**: Run `xattr -cr "/Applications/DB Connector.app"` or allow it in **System Settings → Privacy & Security**.
+- **macOS (Gatekeeper)**: Run `xattr -cr "/Applications/LazyDBA.app"` or allow it in **System Settings → Privacy & Security**.
 
 ---
 

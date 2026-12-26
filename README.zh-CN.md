@@ -1,4 +1,4 @@
-# DB Connector
+# LazyDBA（懒人DBA）
 
 [English](README.md) | **简体中文**
 
@@ -87,7 +87,7 @@ npm run tauri build
 ### 未签名安装包首次打开说明
 若直接下载 GitHub Releases 中的社区未签名安装包：
 - **Windows（SmartScreen 提示）**：点击「更多信息 → 仍要运行」。
-- **macOS（Gatekeeper 提示）**：在终端执行 `xattr -cr "/Applications/DB Connector.app"`，或在「系统设置 → 隐私与安全性」中点击允许。
+- **macOS（Gatekeeper 提示）**：在终端执行 `xattr -cr "/Applications/LazyDBA.app"`，或在「系统设置 → 隐私与安全性」中点击允许。
 
 ---
 

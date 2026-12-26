@@ -5,11 +5,16 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- 项目正式命名为 **LazyDBA（懒人DBA）**，同步更新 UI 品牌、安装包标识、文档及旧版数据目录自动无感迁移
+- 新增 P1 / P2 主流数据库驱动支持：**MariaDB、TiDB、OceanBase、SQL Server (MSSQL)、MongoDB、ClickHouse、DuckDB**（累计支持 11 种数据库）
+- 新增分库本地审计日志（SQLite + `<app_data_dir>/audit/<conn>/<db>.jsonl`），支持按连接/数据库分桶查看、按操作类型筛选、导出 JSONL/CSV 与按库清理
+- 新增细粒度 SSL / TLS 校验模式（`disable` / `prefer` / `require` / `verify-ca` / `verify-full`）
 - 跨库数据同步配置支持一键复制（生成独立副本）
 - 左侧边栏与 SQL 编辑区支持整条分隔线拖动调节尺寸（持久化记忆，双击复位）
 - SQL 预览生成实时进度反馈
 
 ### Changed
+- 安全架构加固：连接列表与管理接口不再向前端 WebView 返回明文密码（后端透明还原凭据）；审计日志、错误诊断与崩溃日志自动脱敏凭据字面量与连接串密码
 - 全面优化夜间模式（Dark Mode）配色体系，统一多层级深色界面与文字对比度
 - 大幅优化数据同步 SQL 预览性能：复用热连接池、批量预加载表结构、多表与源/目标数据并发拉取、按列类型快速解码
 - 连接 MySQL / PostgreSQL 成功后自动选中连接配置中填写的默认数据库

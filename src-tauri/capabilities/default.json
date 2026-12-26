@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "DB Connector 默认能力集",
+  "description": "LazyDBA（懒人DBA）默认能力集",
   "windows": ["main"],
   "permissions": [
     "core:default",

@@ -2,7 +2,7 @@ export type Locale = "zh" | "en";
 
 const MESSAGES = {
   zh: {
-    appSubtitle: "DB Connector · 数据库连接工具",
+    appSubtitle: "懒人DBA · 轻量跨平台数据库客户端",
     quickJump: "快速跳转",
     navConnections: "连接",
     navWorkbench: "工作台",
@@ -56,7 +56,7 @@ const MESSAGES = {
     delete: "删除",
   },
   en: {
-    appSubtitle: "DB Connector · Database Client",
+    appSubtitle: "LazyDBA · Lightweight Database Client",
     quickJump: "Quick Jump",
     navConnections: "Conns",
     navWorkbench: "Query",

@@ -1,4 +1,4 @@
-# Contributing to DB Connector / 参与贡献
+# Contributing to LazyDBA (懒人DBA) / 参与贡献
 
 欢迎提交 Issue、建议新功能或发起 Pull Request！
 

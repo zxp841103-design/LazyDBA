@@ -15,7 +15,7 @@ labels: bug
 
 ## 环境信息
 - 操作系统：（如 Windows 11 / macOS 15 / Ubuntu 24.04）
-- DB Connector 版本：（如 v0.1.0）
+- LazyDBA（懒人DBA）版本：（如 v0.1.0）
 - 目标数据库与版本：（如 PostgreSQL 16 / MySQL 8.0 / SQLite / Redis）
 - 是否使用 SSH 隧道：是 / 否
 

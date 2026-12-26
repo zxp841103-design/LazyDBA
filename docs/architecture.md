@@ -72,7 +72,7 @@
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `main.rs` | 6 | 二进制入口，调用 `dbconnector_lib::run()` |
+| `main.rs` | 6 | 二进制入口，调用 `lazydba_lib::run()` |
 | `lib.rs` | ~185 | 注册插件、初始化托管状态（`StoreState` / `SqliteState` / `SshTunnelManager` / `PoolManager` / `QueryManager`）、注册全部 33 个 Tauri 命令 |
 | `model.rs` | ~290 | 核心数据模型（`DbKind` / `SshConfig` / `ConnectionConfig` 含 `env`/`readOnly` / `ConnectionExportFile` / `SyncConfig` / `SqlHistoryEntry`） |
 | `store.rs` | ~550 | 本地 SQLite 存储（`connections.db`）与 `ring` PBKDF2-HMAC-SHA256 + AES-256-GCM (v2, 兼容 v1) 密码加解密、连接/同步/SQL 历史 CRUD（含单测） |

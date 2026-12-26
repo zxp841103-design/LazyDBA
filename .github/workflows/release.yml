@@ -57,12 +57,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: "DB Connector v__VERSION__"
+          releaseName: "LazyDBA v__VERSION__"
           releaseBody: |
             Download the installer for your platform (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`).
 
             ### First-Launch Note (Unsigned Community Builds)
-            - **macOS**: If Gatekeeper warns that the app is from an unidentified developer, run `xattr -cr "/Applications/DB Connector.app"` in Terminal or allow it in **System Settings → Privacy & Security**.
+            - **macOS**: If Gatekeeper warns that the app is from an unidentified developer, run `xattr -cr "/Applications/LazyDBA.app"` in Terminal or allow it in **System Settings → Privacy & Security**.
             - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
             - Verify download integrity using the attached `SHA256SUMS-*.txt` files.
           releaseDraft: true

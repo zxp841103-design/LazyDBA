@@ -201,20 +201,12 @@ fn app_data_dir<R: Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
-/// 一次性兼容迁移：若从旧 identifier（com.dbconnector.app）升级到 com.dbconnector.desktop，
-/// 且新目录尚无 connections.db（或新库为空而旧库有数据），则自动复制旧库文件（保留旧文件不动）。
+/// 一次性兼容迁移：若从旧 identifier（com.dbconnector.desktop / com.dbconnector.app）升级到 com.lazydba.desktop，
+/// 且新目录尚无 connections.db（或新库为空而旧库有数据），则自动复制旧库、主密钥与 known_hosts（保留旧文件不动）。
 fn migrate_legacy_data_dir(data_dir: &std::path::Path) {
     let Some(parent) = data_dir.parent() else {
         return;
     };
-    let legacy_dir = parent.join("com.dbconnector.app");
-    if legacy_dir == data_dir {
-        return;
-    }
-    let legacy_db = legacy_dir.join("connections.db");
-    if !legacy_db.exists() {
-        return;
-    }
     let new_db = data_dir.join("connections.db");
     if new_db.exists() {
         let new_has_data = rusqlite::Connection::open(&new_db)
@@ -229,13 +221,43 @@ fn migrate_legacy_data_dir(data_dir: &std::path::Path) {
             return;
         }
     }
-    let _ = std::fs::create_dir_all(data_dir);
-    for suffix in ["", "-wal", "-shm"] {
-        let src = legacy_dir.join(format!("connections.db{suffix}"));
-        let dst = data_dir.join(format!("connections.db{suffix}"));
-        if src.exists() {
-            let _ = std::fs::copy(&src, &dst);
+
+    let legacy_candidates = ["com.dbconnector.desktop", "com.dbconnector.app"];
+    for legacy_name in legacy_candidates {
+        let legacy_dir = parent.join(legacy_name);
+        if legacy_dir == data_dir {
+            continue;
         }
+        let legacy_db = legacy_dir.join("connections.db");
+        if !legacy_db.exists() {
+            continue;
+        }
+        let legacy_has_data = rusqlite::Connection::open(&legacy_db)
+            .ok()
+            .and_then(|c| {
+                let conns: i64 = c.query_row("SELECT COUNT(*) FROM connections", [], |r| r.get(0)).unwrap_or(0);
+                let syncs: i64 = c.query_row("SELECT COUNT(*) FROM sync_configs", [], |r| r.get(0)).unwrap_or(0);
+                Some(conns + syncs > 0)
+            })
+            .unwrap_or(false);
+        if !legacy_has_data {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(data_dir);
+        for name in [
+            "connections.db",
+            "connections.db-wal",
+            "connections.db-shm",
+            ".master.key",
+            "ssh_known_hosts.json",
+        ] {
+            let src = legacy_dir.join(name);
+            let dst = data_dir.join(name);
+            if src.exists() && (!dst.exists() || name.starts_with("connections.db")) {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+        break;
     }
 }
 

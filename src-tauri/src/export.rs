@@ -212,7 +212,7 @@ pub async fn db_export_sql(
   let dest = Path::new(&dest_path);
   let mut file = export_stage(&cfg, dest)?;
   let mut writer = std::io::BufWriter::new(file.as_file_mut());
-  writeln!(writer, "-- DB Connector SQL 全量导出").map_err(|error| error.to_string())?;
+  writeln!(writer, "-- LazyDBA (懒人DBA) SQL 全量导出").map_err(|error| error.to_string())?;
   writeln!(writer, "-- 数据库: {}", cfg.database.trim()).map_err(|error| error.to_string())?;
   writeln!(writer, "-- 时间: {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")).map_err(|error| error.to_string())?;
   writeln!(writer, "-- 包含: {}{}",

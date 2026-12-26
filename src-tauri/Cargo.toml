@@ -1,8 +1,8 @@
 [package]
-name = "dbconnector"
+name = "lazydba"
 version = "0.1.0"
-description = "DB Connector - cross-platform desktop database client"
-authors = ["DB Connector Contributors"]
+description = "LazyDBA (懒人DBA) - cross-platform desktop database client"
+authors = ["LazyDBA Contributors"]
 license = "MIT"
 repository = "https://github.com/zxp841103-design/LazyDBA"
 homepage = "https://github.com/zxp841103-design/LazyDBA"
@@ -11,7 +11,7 @@ rust-version = "1.75"
 
 # 见 .cargo/config.toml 的 [env]，固定 macOS 最低版本
 [lib]
-name = "dbconnector_lib"
+name = "lazydba_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
