@@ -1566,6 +1566,54 @@ fn sqlite_rows_to_json(cfg: &ConnectionConfig, table: &str, limit: i64) -> Resul
   Ok(out)
 }
 
+/// 专供 SQL 全量导出使用：配合 PostgreSQL simple query (文本协议) 读取行数据，
+/// 可无损兼容数组 (text[]/int[])、自定义 ENUM、bytea (\x...)、inet、interval、infinity 等所有 PG 类型。
+fn postgres_export_rows_to_json(rows: Vec<sqlx::postgres::PgRow>) -> Result<Vec<serde_json::Value>, String> {
+  let Some(first) = rows.first() else {
+    return Ok(Vec::new());
+  };
+  let schema: Vec<(usize, String, PgColKind)> = first
+    .columns()
+    .iter()
+    .map(|col| (col.ordinal(), col.name().to_string(), classify_pg_type(col.type_info().name())))
+    .collect();
+
+  let mut out = Vec::with_capacity(rows.len());
+  for row in &rows {
+    let mut map = serde_json::Map::new();
+    for (idx, name, kind) in &schema {
+      let raw = row.try_get_raw(*idx).map_err(|e| format!("读取列 {name} 失败: {e}"))?;
+      let val = if raw.is_null() {
+        serde_json::Value::Null
+      } else if let Ok(text) = raw.as_str() {
+        match kind {
+          PgColKind::Bool => match text {
+            "t" | "true" | "TRUE" | "1" => serde_json::Value::Bool(true),
+            "f" | "false" | "FALSE" | "0" => serde_json::Value::Bool(false),
+            _ => serde_json::Value::String(text.to_string()),
+          },
+          PgColKind::Int2 | PgColKind::Int4 | PgColKind::Int8 => text
+            .parse::<i64>()
+            .map(|n| serde_json::Value::Number(n.into()))
+            .unwrap_or_else(|_| serde_json::Value::String(text.to_string())),
+          PgColKind::Float4 | PgColKind::Float8 => text
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(text.to_string())),
+          _ => serde_json::Value::String(text.to_string()),
+        }
+      } else {
+        decode_pg_cell_fallback(row, *idx, name)?
+      };
+      map.insert(name.clone(), val);
+    }
+    out.push(serde_json::Value::Object(map));
+  }
+  Ok(out)
+}
+
 /// 分页流式读取单表数据（供全库导出使用，避免单表 10 万行截断与内存暴涨）
 pub(crate) async fn fetch_rows_page(
   cfg: &ConnectionConfig,
@@ -1598,11 +1646,11 @@ pub(crate) async fn fetch_rows_page(
         limit,
         offset
       );
-      let rows = sqlx::query(&sql)
-        .fetch_all(pool)
+      // 使用 simple query (文本协议) 读取全量导出数据，兼容数组/ENUM/bytea/自定义类型
+      let rows = sqlx::Executor::fetch_all(pool, sqlx::raw_sql(&sql))
         .await
         .map_err(|e| format!("读取 PostgreSQL 数据失败: {e}"))?;
-      postgres_rows_to_json(rows)
+      postgres_export_rows_to_json(rows)
     }
     (DbKind::Sqlite, SyncHandle::Sqlite) => {
       let cfg = cfg.clone();

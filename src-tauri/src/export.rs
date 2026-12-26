@@ -129,7 +129,7 @@ pub async fn db_table_ddl(
       let pool = pools.get_postgres_pool(&cfg).await?;
       let name = base_table_name(&table);
       let view_def: Option<(String, String)> = sqlx::query_as(
-        "SELECT schemaname, definition FROM pg_views \
+        "SELECT schemaname::text, definition::text FROM pg_views \
          WHERE viewname = $1 AND schemaname NOT IN ('pg_catalog', 'information_schema') \
          ORDER BY (schemaname = 'public') DESC LIMIT 1",
       )
@@ -382,7 +382,7 @@ async fn view_ddl(
     (DbKind::Postgres, SyncHandle::Postgres { pool, .. }) => {
       let name = base_table_name(view);
       let (schema, def): (String, String) = sqlx::query_as(
-        "SELECT schemaname, definition FROM pg_views \
+        "SELECT schemaname::text, definition::text FROM pg_views \
          WHERE viewname = $1 AND schemaname NOT IN ('pg_catalog', 'information_schema') \
          ORDER BY (schemaname = 'public') DESC LIMIT 1",
       )
@@ -451,7 +451,7 @@ async fn pg_table_ddl(pool: &sqlx::PgPool, table: &str) -> Result<String, String
 async fn pg_table_ddl_split_fks(pool: &sqlx::PgPool, table: &str) -> Result<(String, Vec<String>), String> {
   let name = base_table_name(table);
   let schema: String = sqlx::query_scalar(
-    "SELECT table_schema FROM information_schema.tables \
+    "SELECT table_schema::text FROM information_schema.tables \
      WHERE table_name = $1 AND table_schema NOT IN ('pg_catalog', 'information_schema') \
      ORDER BY (table_schema = 'public') DESC LIMIT 1",
   )
@@ -468,9 +468,10 @@ async fn pg_table_ddl_split_fks(pool: &sqlx::PgPool, table: &str) -> Result<(Str
   );
 
   // 列：名称 / 完整类型 / 非空 / 默认值 / identity
+  // 注意：pg_attribute.attidentity 为 PostgreSQL 内部 `"char"` (1 字节) 类型，必须显式转 ::text 供 sqlx 解码为 String
   let cols: Vec<(String, String, bool, Option<String>, String)> = sqlx::query_as(
-    "SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, \
-            pg_get_expr(d.adbin, d.adrelid), COALESCE(a.attidentity, '') \
+    "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull, \
+            pg_get_expr(d.adbin, d.adrelid), COALESCE(a.attidentity::text, '') \
      FROM pg_attribute a \
      LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
      WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped \
@@ -494,7 +495,7 @@ async fn pg_table_ddl_split_fks(pool: &sqlx::PgPool, table: &str) -> Result<(Str
 
   // 外键：包含约束名，供全库导出时放在末尾统一挂载
   let fks: Vec<(String, String)> = sqlx::query_as(
-    "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint \
+    "SELECT conname::text, pg_get_constraintdef(oid) FROM pg_constraint \
      WHERE conrelid = $1::regclass AND contype = 'f' ORDER BY conname",
   )
   .bind(&regclass)
@@ -539,14 +540,14 @@ async fn pg_table_ddl_split_fks(pool: &sqlx::PgPool, table: &str) -> Result<(Str
 
   // 索引：跳过约束背后的同名索引
   let constraint_names: Vec<(String,)> =
-    sqlx::query_as("SELECT conname FROM pg_constraint WHERE conrelid = $1::regclass")
+    sqlx::query_as("SELECT conname::text FROM pg_constraint WHERE conrelid = $1::regclass")
       .bind(&regclass)
       .fetch_all(pool)
       .await
       .unwrap_or_default();
   let skip: HashSet<String> = constraint_names.into_iter().map(|(n,)| n).collect();
   let indexes: Vec<(String, String)> = sqlx::query_as(
-    "SELECT indexname, indexdef FROM pg_indexes \
+    "SELECT indexname::text, indexdef::text FROM pg_indexes \
      WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname",
   )
   .bind(&schema)
