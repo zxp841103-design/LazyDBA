@@ -1,0 +1,350 @@
+// 库入口：注册命令、托管状态、启动应用
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod conn;
+mod groups;
+mod structure;
+mod db;
+mod db_connect;
+mod drivers_ext;
+mod error_diag;
+mod export;
+mod import;
+mod model;
+mod navicat;
+mod scheduler;
+mod schema;
+mod security;
+mod sqlcheck;
+mod store;
+mod ssh;
+mod sync;
+
+use conn::{conn_ssh_test, conn_test};
+use db::{sqlite_open, sqlite_query, SqliteState};
+use db_connect::{PoolManager, QueryManager};
+use export::{db_export_sql, db_table_ddl};
+use import::{db_import_csv, db_import_sql_file};
+use model::{AuditLogBucket, ConnectionConfig, ConnectionExportFile, SavedQuery, SqlHistoryEntry};
+use schema::{
+    db_apply_row_changes, db_cancel_query, db_databases, db_execute, db_export_csv,
+    db_schema_er, db_schema_tables, db_table_info, db_table_rows, redis_key_delete,
+    redis_key_detail, redis_key_update,
+};
+use navicat::navicat_import;
+use sqlcheck::sql_check;
+use ssh::SshTunnelManager;
+use store::StoreState;
+use sync::{sync_cancel, sync_delete, sync_history_clear, sync_history_list, sync_list, sync_preview, sync_run, sync_upsert};
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, Runtime};
+
+/// 连通性自检命令
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! 后端已就绪 🌙", name)
+}
+
+/// 列出全部连接（脱敏：密码字段仅返回占位符，避免明文暴露给前端 WebView）
+#[tauri::command]
+fn conn_list(state: tauri::State<'_, StoreState>) -> Result<Vec<ConnectionConfig>, String> {
+    state.list_masked()
+}
+
+/// 按 id 获取单个连接（脱敏）
+#[tauri::command]
+fn conn_get(state: tauri::State<'_, StoreState>, id: String) -> Result<Option<ConnectionConfig>, String> {
+    state.get_masked(&id)
+}
+
+/// 新增或更新连接（密码加密存储；返回脱敏配置；同步释放旧连接池）
+#[tauri::command]
+async fn conn_upsert(
+    state: tauri::State<'_, StoreState>,
+    pools: tauri::State<'_, PoolManager>,
+    cfg: ConnectionConfig,
+) -> Result<ConnectionConfig, String> {
+    let saved = state.upsert(&cfg)?;
+    pools.disconnect(&saved.id).await;
+    Ok(saved.to_export_safe())
+}
+
+/// 后端安全复制连接（保留原密码不经前端传输）
+#[tauri::command]
+fn conn_duplicate(
+    state: tauri::State<'_, StoreState>,
+    id: String,
+    custom_name: Option<String>,
+) -> Result<ConnectionConfig, String> {
+    state.duplicate(&id, custom_name.as_deref())
+}
+
+/// 删除连接（同时释放连接池与 SSH 隧道）
+#[tauri::command]
+async fn conn_delete(
+    state: tauri::State<'_, StoreState>,
+    pools: tauri::State<'_, PoolManager>,
+    id: String,
+) -> Result<(), String> {
+    pools.disconnect(&id).await;
+    state.delete(&id)
+}
+
+/// 主动断开某个连接的常驻连接池与 SSH 隧道（关闭 Tab 时调用）
+#[tauri::command]
+async fn conn_disconnect(pools: tauri::State<'_, PoolManager>, id: String) -> Result<(), String> {
+    pools.disconnect(&id).await;
+    Ok(())
+}
+
+/// 列出持久化 SQL / 操作审计历史（支持按连接 / 数据库 / 操作类型过滤）
+#[tauri::command]
+fn sql_history_list(
+    state: tauri::State<'_, StoreState>,
+    limit: Option<usize>,
+    conn_id: Option<String>,
+    database: Option<String>,
+    action: Option<String>,
+) -> Result<Vec<SqlHistoryEntry>, String> {
+    state.sql_history_list_filtered(
+        limit,
+        conn_id.as_deref(),
+        database.as_deref(),
+        action.as_deref(),
+    )
+}
+
+/// 追加一条 SQL / 操作审计历史（自动脱敏并按库写入本地 JSONL）
+#[tauri::command]
+fn sql_history_add(
+    state: tauri::State<'_, StoreState>,
+    entry: SqlHistoryEntry,
+) -> Result<SqlHistoryEntry, String> {
+    state.sql_history_add(&entry)
+}
+
+/// 清空持久化审计历史（支持按指定连接 / 数据库清理，或清空全部）
+#[tauri::command]
+fn sql_history_clear(
+    state: tauri::State<'_, StoreState>,
+    conn_id: Option<String>,
+    database: Option<String>,
+) -> Result<(), String> {
+    state.sql_history_clear_scoped(conn_id.as_deref(), database.as_deref())
+}
+
+/// 获取分库审计日志桶列表（按连接 + 数据库汇总统计与本地文件路径）
+#[tauri::command]
+fn audit_log_buckets(state: tauri::State<'_, StoreState>) -> Result<Vec<AuditLogBucket>, String> {
+    state.audit_log_buckets()
+}
+
+/// 导出分库审计日志（jsonl 或 csv）
+#[tauri::command]
+fn audit_log_export(
+    state: tauri::State<'_, StoreState>,
+    conn_id: Option<String>,
+    database: Option<String>,
+    action: Option<String>,
+    format: String,
+    dest_path: String,
+) -> Result<usize, String> {
+    state.audit_log_export(
+        conn_id.as_deref(),
+        database.as_deref(),
+        action.as_deref(),
+        &format,
+        &dest_path,
+    )
+}
+
+/// 列出保存的 SQL 查询（按连接过滤，含全局片段）
+#[tauri::command]
+fn saved_query_list(
+    state: tauri::State<'_, StoreState>,
+    conn_id: Option<String>,
+) -> Result<Vec<SavedQuery>, String> {
+    state.saved_query_list(conn_id.as_deref())
+}
+
+/// 新增或更新保存的 SQL 查询
+#[tauri::command]
+fn saved_query_upsert(
+    state: tauri::State<'_, StoreState>,
+    query: SavedQuery,
+) -> Result<SavedQuery, String> {
+    state.saved_query_upsert(&query)
+}
+
+/// 删除保存的 SQL 查询
+#[tauri::command]
+fn saved_query_delete(state: tauri::State<'_, StoreState>, id: String) -> Result<(), String> {
+    state.saved_query_delete(&id)
+}
+
+/// 导出全部连接为 JSON（密码脱敏）
+#[tauri::command]
+fn conn_export_json(state: tauri::State<'_, StoreState>) -> Result<ConnectionExportFile, String> {
+    state.export_json()
+}
+
+/// 从 JSON 导入连接
+#[tauri::command]
+fn conn_import_json(state: tauri::State<'_, StoreState>, json: String) -> Result<usize, String> {
+    state.import_json(&json)
+}
+
+/// 辅助：从 AppHandle 获取应用数据目录
+fn app_data_dir<R: Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+/// 一次性兼容迁移：若从旧 identifier（com.dbconnector.app）升级到 com.dbconnector.desktop，
+/// 且新目录尚无 connections.db（或新库为空而旧库有数据），则自动复制旧库文件（保留旧文件不动）。
+fn migrate_legacy_data_dir(data_dir: &std::path::Path) {
+    let Some(parent) = data_dir.parent() else {
+        return;
+    };
+    let legacy_dir = parent.join("com.dbconnector.app");
+    if legacy_dir == data_dir {
+        return;
+    }
+    let legacy_db = legacy_dir.join("connections.db");
+    if !legacy_db.exists() {
+        return;
+    }
+    let new_db = data_dir.join("connections.db");
+    if new_db.exists() {
+        let new_has_data = rusqlite::Connection::open(&new_db)
+            .ok()
+            .and_then(|c| {
+                let conns: i64 = c.query_row("SELECT COUNT(*) FROM connections", [], |r| r.get(0)).unwrap_or(0);
+                let syncs: i64 = c.query_row("SELECT COUNT(*) FROM sync_configs", [], |r| r.get(0)).unwrap_or(0);
+                Some(conns + syncs > 0)
+            })
+            .unwrap_or(true);
+        if new_has_data {
+            return;
+        }
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    for suffix in ["", "-wal", "-shm"] {
+        let src = legacy_dir.join(format!("connections.db{suffix}"));
+        let dst = data_dir.join(format!("connections.db{suffix}"));
+        if src.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .setup(|app| {
+            // 初始化连接配置持久化存储（自动兼容迁移旧目录）
+            let data_dir = app_data_dir(&app.handle());
+            std::fs::create_dir_all(&data_dir).ok();
+            let crash_log = data_dir.join("crash.log");
+            let prev_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let ts = chrono::Utc::now().to_rfc3339();
+                let safe_info = security::redact_secret_urls(&info.to_string());
+                let line = format!("[{ts}] PANIC: {safe_info}\n");
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&crash_log)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                prev_hook(info);
+            }));
+            migrate_legacy_data_dir(&data_dir);
+            ssh::init_known_hosts_dir(&data_dir);
+            let store = StoreState::open(&data_dir.join("connections.db"))
+                .expect("无法初始化连接存储");
+            app.manage(store);
+
+            // 初始化 SQLite 查询状态
+            app.manage(SqliteState(std::sync::Mutex::new(None)));
+
+            // 初始化 SSH 隧道管理器
+            app.manage(Arc::new(SshTunnelManager::new()));
+
+            // 初始化连接池缓存与查询取消管理器
+            app.manage(PoolManager::new());
+            app.manage(QueryManager::new());
+
+            // 启动数据同步定时任务后台调度器
+            scheduler::start_sync_scheduler(app.handle().clone());
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            sqlite_open,
+            sqlite_query,
+            conn_list,
+            groups::group_list,
+            groups::group_save,
+            groups::group_rename,
+            groups::group_delete,
+            structure::db_apply_structure,
+            structure::db_exec_ddl,
+            structure::db_table_maintenance,
+            structure::db_create_database,
+            conn_get,
+            conn_upsert,
+            conn_duplicate,
+            conn_delete,
+            conn_disconnect,
+            conn_export_json,
+            conn_import_json,
+            conn_test,
+            conn_ssh_test,
+            db_databases,
+            db_schema_tables,
+            db_schema_er,
+            db_table_info,
+            db_table_ddl,
+            db_table_rows,
+            db_apply_row_changes,
+            redis_key_detail,
+            redis_key_update,
+            redis_key_delete,
+            db_execute,
+            db_cancel_query,
+            db_export_csv,
+            navicat_import,
+            sync_list,
+            sync_upsert,
+            sync_delete,
+            sync_preview,
+            sync_run,
+            sync_cancel,
+            sync_history_list,
+            sync_history_clear,
+            scheduler::sync_schedule_list,
+            scheduler::sync_schedule_upsert,
+            scheduler::sync_schedule_toggle,
+            scheduler::sync_schedule_delete,
+            scheduler::sync_schedule_run_now,
+            sql_check,
+            sql_history_list,
+            sql_history_add,
+            sql_history_clear,
+            audit_log_buckets,
+            audit_log_export,
+            saved_query_list,
+            saved_query_upsert,
+            saved_query_delete,
+            db_export_sql,
+            db_import_csv,
+            db_import_sql_file,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

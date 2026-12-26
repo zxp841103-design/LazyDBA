@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  publish-tauri:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+            artifact_name: "macos-arm64"
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+            artifact_name: "macos-x64"
+          - platform: ubuntu-22.04
+            args: ""
+            artifact_name: "linux-x64"
+          - platform: windows-latest
+            args: ""
+            artifact_name: "windows-x64"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "DB Connector v__VERSION__"
+          releaseBody: |
+            Download the installer for your platform (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`).
+
+            ### First-Launch Note (Unsigned Community Builds)
+            - **macOS**: If Gatekeeper warns that the app is from an unidentified developer, run `xattr -cr "/Applications/DB Connector.app"` in Terminal or allow it in **System Settings → Privacy & Security**.
+            - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
+            - Verify download integrity using the attached `SHA256SUMS-*.txt` files.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Generate SHA-256 Checksums (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p checksums
+          find src-tauri/target -type f \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} + \
+            | sed 's|.*/||' > "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" || true
+
+      - name: Generate SHA-256 Checksums (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path checksums | Out-Null
+          Get-ChildItem -Path src-tauri\target -Recurse -File -Include *.exe,*.msi | Where-Object { $_.FullName -match 'bundle' } | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content -Path "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" -Encoding UTF8
+
+      - name: Upload Checksums Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS-${{ matrix.artifact_name }}
+          path: checksums/SHA256SUMS-*.txt
+          if-no-files-found: ignore

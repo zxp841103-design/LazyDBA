@@ -1,0 +1,71 @@
+[package]
+name = "dbconnector"
+version = "0.1.0"
+description = "DB Connector - cross-platform desktop database client"
+authors = ["DB Connector Contributors"]
+license = "MIT"
+repository = "https://github.com/zxp841103-design/LazyDBA"
+homepage = "https://github.com/zxp841103-design/LazyDBA"
+edition = "2021"
+rust-version = "1.75"
+
+# 见 .cargo/config.toml 的 [env]，固定 macOS 最低版本
+[lib]
+name = "dbconnector_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# M1: SQLite 连接池（同步 API，简单可靠）
+rusqlite = { version = "0.32", features = ["bundled"] }
+# M2: 连接配置 ID 与时间
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+# M2: 数据库驱动（启用对应数据库特性）
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "mysql", "postgres", "sqlite", "chrono", "uuid", "rust_decimal", "json"] }
+redis = { version = "0.27", features = ["tokio-comp"] }
+# P1/P2: SQL Server (纯 Rust TDS + rustls)、MongoDB (纯 Rust + rustls)、ClickHouse (HTTP JSON + rustls)
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono", "rust_decimal"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+futures-util = "0.3"
+# 导出/同步时的高精度数值转换
+rust_decimal = "1"
+# M2: 异步运行时（sqlx/redis 异步）
+tokio = { version = "1", features = ["full"] }
+# M2: 密码加密（本机密钥派生）
+ring = "0.17"
+# M3: SSH 隧道
+russh = "0.45"
+russh-keys = "0.45"
+async-trait = "0.1"
+# SQL 语法检查（仅解析，不连库）
+sqlparser = "0.55"
+bytes = "1"
+tempfile = "3"
+same-file = "1"
+# M4: Navicat 连接导入（纯 Rust 实现 AES-128-CBC / Blowfish-CBC，无需系统 OpenSSL）
+quick-xml = "0.37"
+hex = "0.4"
+aes = "0.8"
+blowfish = "0.9"
+cbc = { version = "0.1", features = ["block-padding"] }
+# M5: 文件保存对话框
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+
+[features]
+# 该 feature 用于避免在非 Windows 平台构建时启用 tray icon 相关
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
