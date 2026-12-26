@@ -343,7 +343,9 @@ fn sanitize_where_clause(raw: Option<&str>) -> Result<Option<String>, String> {
     if trimmed.contains(';') || trimmed.contains("--") || trimmed.contains("/*") || trimmed.contains("*/") {
         return Err("筛选条件不能包含分号或 SQL 注释".into());
     }
-    let cleaned = if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("WHERE ") {
+    let cleaned = if trimmed.as_bytes().len() >= 6
+        && trimmed.as_bytes()[..6].eq_ignore_ascii_case(b"WHERE ")
+    {
         trimmed[6..].trim()
     } else {
         trimmed

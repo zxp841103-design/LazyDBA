@@ -58,16 +58,18 @@ pub fn sanitize_audit_sql(sql: &str) -> String {
     let mut s = redact_secret_urls(sql);
 
     // 1. Redis AUTH 命令脱敏（支持 `AUTH secret` 与 `AUTH username secret`）
+    // 按字节前缀匹配，避免对含中文等多字节 UTF-8 字符的 SQL（如 `-- 加载...`）做字节切片时触发 char boundary panic
     let trimmed = s.trim_start();
-    if trimmed.len() >= 5 {
-        let head = &trimmed[..5];
-        if head.eq_ignore_ascii_case("AUTH ") || head.eq_ignore_ascii_case("AUTH\t") {
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() == 2 {
-                return "AUTH ***".to_string();
-            } else if parts.len() >= 3 {
-                return format!("AUTH {} ***", parts[1]);
-            }
+    let trimmed_bytes = trimmed.as_bytes();
+    if trimmed_bytes.len() >= 5
+        && (trimmed_bytes[..5].eq_ignore_ascii_case(b"AUTH ")
+            || trimmed_bytes[..5].eq_ignore_ascii_case(b"AUTH\t"))
+    {
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() == 2 {
+            return "AUTH ***".to_string();
+        } else if parts.len() >= 3 {
+            return format!("AUTH {} ***", parts[1]);
         }
     }
 
@@ -129,25 +131,26 @@ fn redact_quoted_after_keyword(input: &str, keyword: &str) -> String {
         }
 
         if cursor < bytes.len() && (bytes[cursor] == b'\'' || bytes[cursor] == b'"') {
-            let quote = bytes[cursor];
-            let mut end = cursor + 1;
-            while end < bytes.len() {
-                if bytes[end] == b'\\' && end + 1 < bytes.len() {
-                    end += 2;
+            let quote_ch = bytes[cursor] as char;
+            let mut end = out.len();
+            let mut chars = out[cursor + 1..].char_indices().peekable();
+            while let Some((rel_idx, ch)) = chars.next() {
+                if ch == '\\' {
+                    // 跳过被转义的完整 UTF-8 字符
+                    let _ = chars.next();
                     continue;
                 }
-                if bytes[end] == quote {
-                    // SQL 双写引号转义 ''
-                    if end + 1 < bytes.len() && bytes[end + 1] == quote {
-                        end += 2;
+                if ch == quote_ch {
+                    // SQL 双写引号转义 '' 或 ""
+                    if chars.peek().is_some_and(|(_, next_ch)| *next_ch == quote_ch) {
+                        let _ = chars.next();
                         continue;
                     }
-                    end += 1;
+                    end = cursor + 1 + rel_idx + ch.len_utf8();
                     break;
                 }
-                end += 1;
             }
-            let replacement = if quote == b'\'' { "'***'" } else { "\"***\"" };
+            let replacement = if quote_ch == '\'' { "'***'" } else { "\"***\"" };
             out.replace_range(cursor..end, replacement);
             offset = cursor + replacement.len();
         } else {
@@ -258,6 +261,32 @@ mod tests {
         assert_eq!(
             sanitize_audit_sql("SELECT id, name FROM users WHERE id = 1"),
             "SELECT id, name FROM users WHERE id = 1"
+        );
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_sql_without_panicking() {
+        // 复现崩溃用例：字节偏移 5 恰好落在中文字符 '加' (bytes 3..6) 内部
+        assert_eq!(
+            sanitize_audit_sql("-- 加载当前数据库的表/对象"),
+            "-- 加载当前数据库的表/对象"
+        );
+        assert_eq!(
+            sanitize_audit_sql("中文注释 SELECT '测试'"),
+            "中文注释 SELECT '测试'"
+        );
+        assert_eq!(
+            sanitize_audit_sql("ALTER USER '测试'@'%' IDENTIFIED BY '密\\码123';"),
+            "ALTER USER '测试'@'%' IDENTIFIED BY '***';"
+        );
+        // 未闭合引号 + 反斜杠后跟中文字符
+        assert_eq!(
+            sanitize_audit_sql("CREATE ROLE u PASSWORD '密码\\中文"),
+            "CREATE ROLE u PASSWORD '***'"
+        );
+        assert_eq!(
+            redact_secret_urls("连接失败：postgres://admin:密码!@10.0.0.1:5432/库名"),
+            "连接失败：postgres://admin:***@10.0.0.1:5432/库名"
         );
     }
 
