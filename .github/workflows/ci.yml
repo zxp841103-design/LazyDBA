@@ -5,6 +5,11 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: "Run macOS Rust compilation check"
+        type: boolean
+        default: true
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,8 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -28,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Tauri Linux system dependencies
         run: |
           sudo apt-get update
@@ -46,17 +51,28 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --lib
 
-  check-cross-platform:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Use macos-15-intel instead of macos-latest (ARM64) to avoid GitHub-hosted
-        # macOS ARM64 runner queue capacity timeouts; revisit before Nov 2027 retirement.
-        os: [windows-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+  check-windows:
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Check Rust library compilation
+        working-directory: src-tauri
+        run: cargo check --lib
+
+  check-macos:
+    # Opt-in by default because GitHub-hosted macOS runners can time out after 15m
+    # without acquiring a host on constrained accounts/tiers.
+    # Set repository variable ENABLE_MACOS_CI=true or trigger workflow_dispatch to run.
+    if: ${{ vars.ENABLE_MACOS_CI == 'true' || (github.event_name == 'workflow_dispatch' && inputs.include_macos) }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

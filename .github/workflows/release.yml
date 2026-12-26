@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: "Build macOS DMG installers on GitHub-hosted runners"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -20,7 +25,7 @@ jobs:
       tag: ${{ steps.prepare.outputs.tag }}
       release_id: ${{ steps.prepare.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Create or reuse draft GitHub Release
         id: prepare
         env:
@@ -71,8 +76,83 @@ jobs:
           [ -n "${RELEASE_ID}" ] || { echo "Failed to resolve release ID for ${TAG}" >&2; exit 1; }
           echo "release_id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
 
-  publish-tauri:
+  publish-desktop:
     needs: create-release
+    permissions:
+      contents: write
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            args: ""
+            artifact_name: "linux-x64"
+          - platform: windows-latest
+            args: ""
+            artifact_name: "windows-x64"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+      - name: Generate SHA-256 Checksums (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p checksums
+          find src-tauri/target -type f -path "*/bundle/*" \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} + \
+            | sed -E 's|^([0-9a-fA-F]+[[:space:]]+).*/|\1|' > "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" || true
+
+      - name: Generate SHA-256 Checksums (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path checksums | Out-Null
+          Get-ChildItem -Path src-tauri\target -Recurse -File -Include *.exe,*.msi | Where-Object { $_.FullName -match 'bundle' } | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content -Path "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" -Encoding UTF8
+
+      - name: Upload Checksums Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS-${{ matrix.artifact_name }}
+          path: checksums/SHA256SUMS-*.txt
+          if-no-files-found: ignore
+
+  publish-macos:
+    # Opt-in when GitHub-hosted macOS runners are available (set repository variable
+    # ENABLE_MACOS_RELEASE=true or pass include_macos=true on workflow_dispatch).
+    # Otherwise build macOS .dmg locally with `npm run tauri build` and attach to the draft release.
+    needs: create-release
+    if: ${{ vars.ENABLE_MACOS_RELEASE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.include_macos) }}
     permissions:
       contents: write
     timeout-minutes: 60
@@ -88,26 +168,12 @@ jobs:
             args: "--target x86_64-apple-darwin"
             rust_target: "x86_64-apple-darwin"
             artifact_name: "macos-x64"
-          - platform: ubuntu-22.04
-            args: ""
-            rust_target: ""
-            artifact_name: "linux-x64"
-          - platform: windows-latest
-            args: ""
-            rust_target: ""
-            artifact_name: "windows-x64"
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -129,23 +195,12 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           args: ${{ matrix.args }}
 
-      - name: Generate SHA-256 Checksums (Unix)
-        if: runner.os != 'Windows'
+      - name: Generate SHA-256 Checksums (macOS)
         shell: bash
         run: |
           mkdir -p checksums
-          find src-tauri/target -type f -path "*/bundle/*" \( -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} + \
+          find src-tauri/target -type f -path "*/bundle/*" -name "*.dmg" -exec shasum -a 256 {} + \
             | sed -E 's|^([0-9a-fA-F]+[[:space:]]+).*/|\1|' > "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" || true
-
-      - name: Generate SHA-256 Checksums (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path checksums | Out-Null
-          Get-ChildItem -Path src-tauri\target -Recurse -File -Include *.exe,*.msi | Where-Object { $_.FullName -match 'bundle' } | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($_.Name)"
-          } | Set-Content -Path "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" -Encoding UTF8
 
       - name: Upload Checksums Artifact
         uses: actions/upload-artifact@v4
@@ -155,7 +210,8 @@ jobs:
           if-no-files-found: ignore
 
   publish-checksums:
-    needs: [create-release, publish-tauri]
+    needs: [create-release, publish-desktop, publish-macos]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && (needs.publish-desktop.result == 'success' || needs.publish-macos.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
