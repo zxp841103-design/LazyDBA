@@ -7,9 +7,8 @@ license = "MIT"
 repository = "https://github.com/zxp841103-design/LazyDBA"
 homepage = "https://github.com/zxp841103-design/LazyDBA"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.82"
 
-# 见 .cargo/config.toml 的 [env]，固定 macOS 最低版本
 [lib]
 name = "lazydba_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

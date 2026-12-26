@@ -4,7 +4,6 @@
 mod conn;
 mod groups;
 mod structure;
-mod db;
 mod db_connect;
 mod drivers_ext;
 mod error_diag;
@@ -21,7 +20,6 @@ mod ssh;
 mod sync;
 
 use conn::{conn_ssh_test, conn_test};
-use db::{sqlite_open, sqlite_query, SqliteState};
 use db_connect::{PoolManager, QueryManager};
 use export::{db_export_sql, db_table_ddl};
 use import::{db_import_csv, db_import_sql_file};
@@ -290,9 +288,6 @@ pub fn run() {
                 .expect("无法初始化连接存储");
             app.manage(store);
 
-            // 初始化 SQLite 查询状态
-            app.manage(SqliteState(std::sync::Mutex::new(None)));
-
             // 初始化 SSH 隧道管理器
             app.manage(Arc::new(SshTunnelManager::new()));
 
@@ -307,8 +302,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            sqlite_open,
-            sqlite_query,
             conn_list,
             groups::group_list,
             groups::group_save,

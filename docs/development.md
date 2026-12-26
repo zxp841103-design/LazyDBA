@@ -10,7 +10,7 @@
 
 ### 前置依赖
 - Node.js ≥ 22（支持原生 `node --test`）或 ≥ 20
-- Rust 工具链 ≥ 1.75（如国内网络受限，可使用镜像：`RUSTUP_DIST_SERVER=https://rsproxy.cn rustup toolchain install stable --profile minimal`；cargo 镜像配置在 `~/.cargo/config.toml`）
+- Rust 工具链 ≥ 1.82（如国内网络受限，可使用镜像：`RUSTUP_DIST_SERVER=https://rsproxy.cn rustup toolchain install stable --profile minimal`；cargo 镜像配置在 `~/.cargo/config.toml`）
 - Tauri 2 平台依赖（macOS Xcode CLT / Windows MSVC + WebView2 / Linux WebKitGTK；全纯 Rust 密码学，无需系统 OpenSSL）
 
 ### 常用开发与验证命令
@@ -72,18 +72,15 @@ cd src-tauri && cargo test --lib sync::tests
 ## 4. 里程碑进度与后续演进方向
 
 ### 当前里程碑状态
-- **M0 规划**：✅ 已完成
-- **M1 项目骨架**：✅ 已完成（Tauri 2 + React + SQLite Demo）
-- **M2 连接体系**：✅ 已完成（四类驱动、本地加密存储、分组、JSON 导入导出、Schema 浏览）
-- **M3 SSH 隧道**：🟡 后端 `russh` 与分层诊断已完成，前端 SSH 配置与联调待完整验收
-- **M4/M5 增强能力**：✅ 表结构编辑、分页预览、SQL 语法检查与补全、CSV/SQL 导出、Navicat `.ncx` 导入、跨库同步引擎（含预览指纹与安全边界）均已实现
-- **发布收尾**：⚪ 三端安装包（`.dmg` / `.msi` / `.AppImage`）打包与冒烟测试待完成
+- **M0–M2 基础与连接体系**：✅ 已完成（Tauri 2 + React、11 种数据库驱动、本地 AES-256-GCM 加密与 DPAPI/`0600` 主密钥、前端零明文脱敏、分组、JSON & Navicat `.ncx` 导入导出）
+- **M3 SSH 隧道与错误诊断**：✅ 已完成（纯 Rust `russh` 隧道、密码/私钥认证、TOFU 主机公钥指纹校验、10 阶段精细化错误诊断）
+- **M4/M5 工作台与跨库同步**：✅ 已完成（表结构编辑、分页预览与行内编辑、SQL 补全/格式化/语法检查/EXPLAIN、ER 图、CSV/SQL 流式导入导出、分库本地审计日志、跨库并行同步预览与定时任务、中英双语 UI 与 CLI 一键安装脚本）
+- **发布收尾**：🟡 CI 与 Release 工作流已配置，待打首个正式 `v0.1.0` Release 标签完成三端产物发布与冒烟验收
 
 ### 已知技术债与后续建议
-1. **前端代码拆分**：`src/App.tsx` 当前约 3,823 行、集中了全部视图与状态逻辑，后续可按视图拆分为 `pages/` 或 `features/` 模块（如 `ConnectionsView`、`WorkbenchView`、`SyncView`、`SqlLogView`），必要时启用已在依赖中的 `zustand`。
-2. **清理少量死代码**：`src-tauri/src/ssh.rs` 中早期定义的 `SshNetError` / `SshProtocolError` / `SshAuthError` / `SshTunnelError` 等结构体在改为字符串前缀后存在编译 warning，可按需清理或重构为统一错误类型；`db.rs`（M1 单连接 SQLite）也可评估是否统一收口到 `schema.rs`。
-3. **同步引擎产品化路线**（详见 [features.md](./features.md) 与根目录 `README.md`）：
-   - 补充 MySQL / PostgreSQL 实库集成测试矩阵（权限、断网、DDL 隐式提交、编码/时区/精度）；
-   - 增加任务生命周期管理（任务 ID、取消、持久化报告、失败表重跑、日志脱敏）；
-   - 大表流式分页与参数化批量写入；
-   - 完整结构迁移（约束、索引、默认值、外键依赖排序、显式 schema 映射）。
+1. **前端代码拆分**：`src/App.tsx`（约 5,200 行）与 `src/styles.css`（约 4,800 行）体量较大，后续可按视图拆分为独立模块（`ConnectionsView`、`WorkbenchView`、`SyncView`、`AuditLogView`）。
+2. **后端大文件模块化与 Lint 收紧**：`sync.rs`（约 3,200 行）与 `schema.rs`（约 2,500 行）可按子模块拆分；清理少量 `#[allow(dead_code)]` 占位类型后，可在 CI 中逐步收紧 `clippy -D warnings` 与前端 ESLint/Prettier 检查。
+3. **同步引擎与集成测试演进**（详见 [features.md](./features.md) 与 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)）：
+   - 补充 MySQL / PostgreSQL / Redis 实库集成测试矩阵（权限、断网、DDL 隐式提交、编码/时区/精度）；
+   - 大表流式分页同步（突破 10 万行上限并限制内存占用）；
+   - 自定义 CA / 客户端 mTLS 证书与带签名的自动更新发布。

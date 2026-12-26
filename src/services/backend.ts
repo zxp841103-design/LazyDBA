@@ -213,10 +213,6 @@ export const backend = {
   // 连通性自检
   greet: () => invoke<GreetResult>("greet", { name: "LazyDBA" }),
 
-  // SQLite 打开 + 查询（M1 演示）
-  sqliteOpen: (path: string) => invoke<{ ok: boolean; message: string }>("sqlite_open", { path }),
-  sqliteQuery: (sql: string) => invoke<QueryResult>("sqlite_query", { sql }),
-
   // 连接管理（M2）
   connList: () => invoke<ConnectionConfig[]>("conn_list"),
   groupList: () => invoke<string[]>("group_list"),

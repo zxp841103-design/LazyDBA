@@ -6,25 +6,95 @@ on:
       - "v*"
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish-tauri:
+  create-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+      release_id: ${{ steps.prepare.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create or reuse draft GitHub Release
+        id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+          # Check existing releases (including drafts) to avoid duplicate draft releases
+          RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+            --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n1 || true)"
+
+          if [ -z "${RELEASE_ID}" ]; then
+            cat > /tmp/release-body.md <<'EOF'
+          Download the installer for your platform (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`).
+
+          ### CLI One-Line Install (macOS & Ubuntu)
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/zxp841103-design/LazyDBA/main/scripts/install.sh | bash
+          ```
+          - **macOS (Homebrew Cask)**:
+            ```bash
+            brew tap zxp841103-design/lazydba https://github.com/zxp841103-design/LazyDBA
+            brew install --cask lazydba
+            ```
+
+          ### First-Launch Note (Unsigned Community Builds)
+          - **macOS**: If Gatekeeper warns that the app is from an unidentified developer, run `xattr -cr "/Applications/LazyDBA.app"` in Terminal or allow it in **System Settings → Privacy & Security**.
+          - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
+          - Verify download integrity using the attached `SHA256SUMS-*.txt` files.
+          EOF
+
+            gh release create "${TAG}" \
+              --draft \
+              --title "LazyDBA ${TAG}" \
+              --notes-file /tmp/release-body.md \
+              --target "${GITHUB_SHA}"
+
+            RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n1)"
+          fi
+
+          [ -n "${RELEASE_ID}" ] || { echo "Failed to resolve release ID for ${TAG}" >&2; exit 1; }
+          echo "release_id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
+
+  publish-tauri:
+    needs: create-release
+    permissions:
+      contents: write
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - platform: macos-15
             args: "--target aarch64-apple-darwin"
+            rust_target: "aarch64-apple-darwin"
             artifact_name: "macos-arm64"
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: "--target x86_64-apple-darwin"
+            rust_target: "x86_64-apple-darwin"
             artifact_name: "macos-x64"
           - platform: ubuntu-22.04
             args: ""
+            rust_target: ""
             artifact_name: "linux-x64"
           - platform: windows-latest
             args: ""
+            rust_target: ""
             artifact_name: "windows-x64"
 
     runs-on: ${{ matrix.platform }}
@@ -44,7 +114,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -56,27 +126,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: "LazyDBA v__VERSION__"
-          releaseBody: |
-            Download the installer for your platform (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`).
-
-            ### CLI One-Line Install (macOS & Ubuntu)
-            ```bash
-            curl -fsSL https://raw.githubusercontent.com/zxp841103-design/LazyDBA/main/scripts/install.sh | bash
-            ```
-            - **macOS (Homebrew Cask)**:
-              ```bash
-              brew tap zxp841103-design/lazydba https://github.com/zxp841103-design/LazyDBA
-              brew install --cask lazydba
-              ```
-
-            ### First-Launch Note (Unsigned Community Builds)
-            - **macOS**: If Gatekeeper warns that the app is from an unidentified developer, run `xattr -cr "/Applications/LazyDBA.app"` in Terminal or allow it in **System Settings → Privacy & Security**.
-            - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
-            - Verify download integrity using the attached `SHA256SUMS-*.txt` files.
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           args: ${{ matrix.args }}
 
       - name: Generate SHA-256 Checksums (Unix)
@@ -105,13 +155,12 @@ jobs:
           if-no-files-found: ignore
 
   publish-checksums:
-    needs: publish-tauri
+    needs: [create-release, publish-tauri]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-
       - name: Download Checksums Artifacts
         uses: actions/download-artifact@v4
         with:
@@ -122,6 +171,7 @@ jobs:
       - name: Upload SHA256SUMS to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
         run: |
           shopt -s nullglob
           files=(checksums/SHA256SUMS-*.txt)
@@ -130,11 +180,20 @@ jobs:
             exit 0
           fi
 
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-            TAG="v${VERSION}"
-          fi
-
-          gh release upload "${TAG}" "${files[@]}" --clobber
+          # Upload directly by release ID via GitHub API so it always works for Draft Releases
+          existing_assets="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100")"
+          for file in "${files[@]}"; do
+            [ -s "${file}" ] || continue
+            name="$(basename "${file}")"
+            old_id="$(printf '%s' "${existing_assets}" | jq -r --arg n "${name}" '.[] | select(.name == $n) | .id' | head -n1 || true)"
+            if [ -n "${old_id}" ]; then
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${old_id}"
+            fi
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: text/plain" \
+              --data-binary "@${file}" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${name}" > /dev/null
+            echo "Uploaded ${name} to release ${RELEASE_ID}"
+          done

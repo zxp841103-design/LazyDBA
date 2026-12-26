@@ -4,10 +4,11 @@
 
 一个轻量、快速、跨平台的开源桌面数据库客户端，基于 **Tauri 2 + Rust + React + TypeScript** 构建。支持 **MySQL / MariaDB / TiDB / OceanBase / PostgreSQL / SQLite / Redis / SQL Server (MSSQL) / MongoDB / ClickHouse / DuckDB**，内置 SSH 隧道、可视化表结构编辑、分库本地审计日志、SQL 工作台与跨库结构/数据同步。
 
+[![CI](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml/badge.svg)](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-0f6e56.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)
-![Rust](https://img.shields.io/badge/Rust-1.75%2B-orange.svg)
+![Rust](https://img.shields.io/badge/Rust-1.82%2B-orange.svg)
 
 ---
 
@@ -89,7 +90,7 @@ sudo apt-get install -y ./LazyDBA_<version>_amd64.deb
 
 ### 前置依赖
 - **Node.js** ≥ 22（支持原生 `node --test`）或 ≥ 20
-- **Rust** ≥ 1.75（[rustup](https://rustup.rs/)）
+- **Rust** ≥ 1.82（[rustup](https://rustup.rs/)）
 - **平台系统依赖**：
   - **Windows**：Visual Studio Build Tools（MSVC）+ WebView2（Windows 10/11 自带），无需 OpenSSL
   - **macOS**：Xcode Command Line Tools

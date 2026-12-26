@@ -12,7 +12,7 @@ Thank you for your interest in contributing to **LazyDBA**! Bug reports, feature
 
 #### Prerequisites
 - **Node.js** >= 22 (recommended for native `node --test`) or >= 20
-- **Rust** >= 1.75 (installed via [rustup](https://rustup.rs/))
+- **Rust** >= 1.82 (installed via [rustup](https://rustup.rs/))
 - **Platform dependencies**:
   - **Windows**: Visual Studio Build Tools (MSVC) + WebView2 (pre-installed on Windows 10/11). No system OpenSSL is required (all crypto is pure Rust).
   - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
@@ -72,7 +72,7 @@ npm run tauri build
 
 #### 前置依赖
 - **Node.js** >= 22（推荐，支持原生 `node --test`）或 >= 20
-- **Rust** >= 1.75（通过 [rustup](https://rustup.rs/) 安装）
+- **Rust** >= 1.82（通过 [rustup](https://rustup.rs/) 安装）
 - **平台系统依赖**：
   - **Windows**：Visual Studio Build Tools（MSVC）+ WebView2（Windows 10/11 通常已自带）；纯 Rust 密码学，无需单独安装 OpenSSL
   - **macOS**：Xcode Command Line Tools（`xcode-select --install`）

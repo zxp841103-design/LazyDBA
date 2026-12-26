@@ -4,10 +4,11 @@
 
 A lightweight, fast, cross-platform open-source desktop database client built with **Tauri 2 + Rust + React + TypeScript**. Supports **MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, SQLite, Redis, SQL Server (MSSQL), MongoDB, ClickHouse, and DuckDB** with built-in SSH tunneling, visual schema editing, per-database audit logging, SQL workbench, and safe cross-database synchronization.
 
+[![CI](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml/badge.svg)](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-0f6e56.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)
-![Rust](https://img.shields.io/badge/Rust-1.75%2B-orange.svg)
+![Rust](https://img.shields.io/badge/Rust-1.82%2B-orange.svg)
 
 ---
 
@@ -92,7 +93,7 @@ sudo apt-get install -y ./LazyDBA_<version>_amd64.deb
 
 ### Prerequisites
 - **Node.js** >= 22 (for native `node --test` support) or >= 20
-- **Rust** >= 1.75 ([rustup](https://rustup.rs/))
+- **Rust** >= 1.82 ([rustup](https://rustup.rs/))
 - **Platform dependencies**:
   - **Windows**: Visual Studio Build Tools (MSVC) + WebView2 (pre-installed on Win 10/11). No OpenSSL needed.
   - **macOS**: Xcode Command Line Tools

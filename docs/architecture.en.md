@@ -18,8 +18,7 @@
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │                       Backend (Rust / Tauri 2)                        │
 │  Managed State: StoreState (SQLite+AES-256-GCM+DPAPI/0600) /          │
-│                 PoolManager / SshTunnelManager (TOFU) /               │
-│                 QueryManager / SqliteState                            │
+│                 PoolManager / SshTunnelManager (TOFU) / QueryManager  │
 │  Connectivity:  db_connect.rs + ssh.rs (russh) + drivers_ext.rs       │
 │  Core Modules:  security.rs / conn / groups / schema / structure /    │
 │                 sqlcheck / export / import / navicat / sync /         │
@@ -79,7 +78,7 @@ TiDB / OceanBase  (sqlx)             DuckDB CLI  MongoDB    ClickHouse
 | File | Responsibility |
 | --- | --- |
 | `main.rs` | Binary entry point calling `lazydba_lib::run()` |
-| `lib.rs` | Plugin setup, managed state initialization (`StoreState`, `SqliteState`, `SshTunnelManager`, `PoolManager`, `QueryManager`), and Tauri command registration |
+| `lib.rs` | Plugin setup, managed state initialization (`StoreState`, `SshTunnelManager`, `PoolManager`, `QueryManager`), legacy data-dir migration, crash-log redaction, and registration of all 58 Tauri commands |
 | `model.rs` | Core serde models (`DbKind`, `SshConfig`, `ConnectionConfig`, `SyncConfig`, `SqlHistoryEntry`, etc.) |
 | `store.rs` | Local SQLite persistence (`connections.db`), `ring` AES-256-GCM encryption with DPAPI/`0600` random master key (legacy v2/v1 migration), connection/sync/audit CRUD |
 | `security.rs` | Credential redaction for audit logs/diagnostics/crashes, read-only guards, path safety, TLS/secret helpers |
@@ -97,27 +96,28 @@ TiDB / OceanBase  (sqlx)             DuckDB CLI  MongoDB    ClickHouse
 | `navicat.rs` | Pure-Rust Navicat `.ncx` XML parser and password decryptor (Navicat 11 Blowfish CBC & 12+ AES-128-CBC) |
 | `sync.rs` + `sync/` | Cross-DB schema & data sync engine (parallel preview, FK ordering, SHA-256 staleness verification, read-only target blocking, cancellation, history, unit tests) |
 | `scheduler.rs` | Background 10 s polling scheduler for recurring/one-shot sync tasks with frontend event updates |
-| `db.rs` | Legacy M1 single-connection SQLite helpers (`sqlite_open` / `sqlite_query`) |
 
 ## 4. Tauri IPC Contract Overview
 
-### 4.1 Command Groups (registered in `src-tauri/src/lib.rs`)
+### 4.1 Command Groups (58 commands registered in `src-tauri/src/lib.rs`)
 
 | Category | Commands | Summary |
 | --- | --- | --- |
 | Self-check | `greet` | Backend IPC health check |
-| Connections | `conn_list`, `conn_get`, `conn_upsert`, `conn_delete`, `conn_duplicate`, `conn_export_json`, `conn_import_json`, `navicat_import` | Connection CRUD (masked passwords to frontend; secrets resolved in Rust), JSON & Navicat `.ncx` import/export |
+| Connections | `conn_list`, `conn_get`, `conn_upsert`, `conn_duplicate`, `conn_delete`, `conn_disconnect`, `conn_export_json`, `conn_import_json`, `navicat_import` | Connection CRUD (masked passwords to frontend; secrets resolved in Rust), pool disconnect, JSON & Navicat `.ncx` import/export |
 | Groups | `group_list`, `group_save`, `group_rename`, `group_delete` | Connection group management |
 | Diagnostics | `conn_test`, `conn_ssh_test` | Staged DB & SSH connectivity testing |
-| Schema & Data | `db_databases`, `db_schema_tables`, `db_schema_er`, `db_table_info`, `db_table_ddl`, `db_table_rows` | Schema exploration, ER graph batch load, DDL, paginated browsing |
-| Execution & DDL | `db_execute`, `db_apply_structure`, `db_exec_ddl`, `db_table_maintenance`, `db_create_database`, `sql_check` | SQL/Redis execution, `ALTER TABLE`, controlled DDL, table maintenance, offline syntax check |
-| Saved Queries & Audit | `saved_query_*`, SQL/audit log query, export & per-DB cleanup commands | Saved templates and per-DB local JSONL audit logs |
+| Schema & Data | `db_databases`, `db_schema_tables`, `db_schema_er`, `db_table_info`, `db_table_ddl`, `db_table_rows`, `db_apply_row_changes` | Schema exploration, ER graph batch load, DDL, paginated browsing & transactional inline row edits |
+| Redis | `redis_key_detail`, `redis_key_update`, `redis_key_delete` | Structured Redis key inspection, mutation, TTL updates & deletion |
+| Execution & DDL | `db_execute`, `db_cancel_query`, `db_apply_structure`, `db_exec_ddl`, `db_table_maintenance`, `db_create_database`, `sql_check` | SQL/Redis execution, query cancellation, `ALTER TABLE`, controlled DDL, table maintenance, DB creation & offline syntax check |
+| Saved Queries & Audit | `saved_query_list`, `saved_query_upsert`, `saved_query_delete`, `sql_history_list`, `sql_history_add`, `sql_history_clear`, `audit_log_buckets`, `audit_log_export` | Saved templates and per-DB local JSONL audit logs (filter, export & per-DB clear) |
 | Import / Export | `db_export_csv`, `db_export_sql`, `db_import_csv`, `db_import_sql_file` | CSV and SQL import/export |
-| Cross-DB Sync | `sync_list`, `sync_upsert`, `sync_delete`, `sync_preview`, `sync_run`, `sync_cancel`, `sync_history_*` | Sync config CRUD, parallel preview with SHA-256 fingerprint, execution, cancellation & history |
+| Cross-DB Sync | `sync_list`, `sync_upsert`, `sync_delete`, `sync_preview`, `sync_run`, `sync_cancel`, `sync_history_list`, `sync_history_clear` | Sync config CRUD, parallel preview with SHA-256 fingerprint, execution, cancellation & history |
 | Scheduled Sync | `sync_schedule_list`, `sync_schedule_upsert`, `sync_schedule_toggle`, `sync_schedule_delete`, `sync_schedule_run_now` | Recurring & one-shot sync task management |
 
 ### 4.2 Events
 
+- **`sync-preview-progress`**: Emitted by `sync_preview` with `{ done, total, table }` as tables finish previewing.
 - **`sync-progress`**: Emitted by `sync_run` (`SyncProgressEvent` with `phase`: `"preflight" | "start" | "table" | "sql" | "table-done" | "done"`, table/SQL indices, truncated SQL, status, and messages).
 - **`sync-schedule-updated`**: Emitted by `scheduler.rs` when scheduled sync tasks execute or update state.
 

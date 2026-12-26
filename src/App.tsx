@@ -1426,7 +1426,6 @@ export default function App() {
     setActiveWorkbenchTab("columns");
     const started = Date.now();
     try {
-      if (cfg.kind === "sqlite") await backend.sqliteOpen(cfg.database);
       const tables = await backend.dbSchemaTables(cfg);
       if (workspaceRequests.current[tabId] !== request) return;
       setOpenTabs((previous) => previous.map((tab) => tab.id === tabId ? { ...tab, tableList: tables, tablesLoading: false } : tab));

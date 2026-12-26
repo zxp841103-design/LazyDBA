@@ -10,7 +10,7 @@
 
 ### Prerequisites
 - **Node.js** >= 22 (recommended for native `node --test`) or >= 20
-- **Rust** >= 1.75 via [rustup](https://rustup.rs/)
+- **Rust** >= 1.82 via [rustup](https://rustup.rs/)
 - **Tauri 2 platform dependencies**:
   - **Windows**: Visual Studio Build Tools (MSVC) + WebView2 (pre-installed on Windows 10/11). No system OpenSSL is needed (100% pure-Rust crypto).
   - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
@@ -80,8 +80,8 @@ cd src-tauri && cargo test --lib sync::tests
 
 ## 4. Technical Debt & Future Engineering Directions
 
-1. **Frontend Modularization**: `src/App.tsx` currently centralizes most view and state logic; gradually split into dedicated feature modules (`ConnectionsView`, `WorkbenchView`, `SyncView`, `AuditLogView`) as features grow.
-2. **Legacy Cleanup**: Evaluate consolidating legacy M1 `db.rs` helpers into `schema.rs` and pruning unused warning types.
+1. **Frontend Modularization**: `src/App.tsx` (~5,200 lines) and `src/styles.css` (~4,800 lines) currently centralize most view and state logic; gradually split into dedicated feature modules (`ConnectionsView`, `WorkbenchView`, `SyncView`, `AuditLogView`).
+2. **Backend Modularization & Stricter Linting**: Break down large backend modules (`sync.rs`, `schema.rs`) into focused submodules, prune remaining `#[allow(dead_code)]` items, and tighten CI lint gates (`clippy -D warnings`, ESLint/Prettier).
 3. **Sync Engine Roadmap** (see [features.en.md](features.en.md) and [ROADMAP.md](ROADMAP.md)):
    - Add live integration test matrices against real MySQL / PostgreSQL instances (permissions, disconnects, implicit DDL commits, charsets/timezones/precision);
    - Implement keyset-paginated streaming sync for tables exceeding 100,000 rows;
