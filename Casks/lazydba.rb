@@ -2,8 +2,7 @@ cask "lazydba" do
   version "0.1.0"
 
   on_arm do
-    # Update with SHA-256 from SHA256SUMS-macos-arm64.txt on each release
-    sha256 :no_check
+    sha256 "119a9cf1e96381379524efdab1aeaec6e01844a4842c3f3bede6acebeb6dcc72"
     url "https://github.com/zxp841103-design/LazyDBA/releases/download/v#{version}/LazyDBA_#{version}_aarch64.dmg"
   end
 
