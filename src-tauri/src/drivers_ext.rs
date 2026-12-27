@@ -593,12 +593,12 @@ pub async fn mssql_execute(
         .map_err(|_| format!("SQL Server 查询超时（{timeout_secs} 秒）"))??;
 
     let row_count = rows.len();
-    Ok(DbExecuteResult {
+    Ok(DbExecuteResult::simple(
         columns,
         rows,
         row_count,
-        duration_ms: started.elapsed().as_millis(),
-    })
+        started.elapsed().as_millis(),
+    ))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -997,12 +997,12 @@ pub async fn mongodb_execute(
             })
             .collect();
         let row_count = rows.len();
-        return Ok(DbExecuteResult {
-            columns: vec!["database".into()],
+        return Ok(DbExecuteResult::simple(
+            vec!["database".into()],
             rows,
             row_count,
-            duration_ms: started.elapsed().as_millis(),
-        });
+            started.elapsed().as_millis(),
+        ));
     }
     if lower == "show collections" || lower == "show tables" {
         let cols = mongodb_tables(cfg).await?;
@@ -1015,12 +1015,12 @@ pub async fn mongodb_execute(
             })
             .collect();
         let row_count = rows.len();
-        return Ok(DbExecuteResult {
-            columns: vec!["collection".into()],
+        return Ok(DbExecuteResult::simple(
+            vec!["collection".into()],
             rows,
             row_count,
-            duration_ms: started.elapsed().as_millis(),
-        });
+            started.elapsed().as_millis(),
+        ));
     }
 
     // 解析 db.<collection>.find({...}) 简写
@@ -1038,12 +1038,12 @@ pub async fn mongodb_execute(
                     None,
                 )
                 .await?;
-                return Ok(DbExecuteResult {
-                    columns: res.columns.into_iter().map(|c| c.name).collect(),
-                    rows: res.rows,
-                    row_count: res.fetched_rows,
-                    duration_ms: started.elapsed().as_millis(),
-                });
+                return Ok(DbExecuteResult::simple(
+                    res.columns.into_iter().map(|c| c.name).collect(),
+                    res.rows,
+                    res.fetched_rows,
+                    started.elapsed().as_millis(),
+                ));
             }
         }
     }
@@ -1103,22 +1103,22 @@ pub async fn mongodb_execute(
         }
         cols.extend(keys);
         let row_count = rows.len();
-        return Ok(DbExecuteResult {
-            columns: cols,
+        return Ok(DbExecuteResult::simple(
+            cols,
             rows,
             row_count,
-            duration_ms: started.elapsed().as_millis(),
-        });
+            started.elapsed().as_millis(),
+        ));
     }
 
     let mut row = Map::new();
     row.insert("result".into(), json_val);
-    Ok(DbExecuteResult {
-        columns: vec!["result".into()],
-        rows: vec![Value::Object(row)],
-        row_count: 1,
-        duration_ms: started.elapsed().as_millis(),
-    })
+    Ok(DbExecuteResult::simple(
+        vec!["result".into()],
+        vec![Value::Object(row)],
+        1,
+        started.elapsed().as_millis(),
+    ))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1491,12 +1491,12 @@ pub async fn clickhouse_execute(
     if is_read && !has_format {
         let (cols, rows) = parse_clickhouse_json(&body)?;
         let row_count = rows.len();
-        Ok(DbExecuteResult {
-            columns: cols.into_iter().map(|c| c.name).collect(),
-            rows: rows.into_iter().map(Value::Object).collect(),
+        Ok(DbExecuteResult::simple(
+            cols.into_iter().map(|c| c.name).collect(),
+            rows.into_iter().map(Value::Object).collect(),
             row_count,
-            duration_ms: started.elapsed().as_millis(),
-        })
+            started.elapsed().as_millis(),
+        ))
     } else {
         let mut row = Map::new();
         row.insert(
@@ -1507,12 +1507,12 @@ pub async fn clickhouse_execute(
                 body.trim().to_string()
             }),
         );
-        Ok(DbExecuteResult {
-            columns: vec!["result".into()],
-            rows: vec![Value::Object(row)],
-            row_count: 1,
-            duration_ms: started.elapsed().as_millis(),
-        })
+        Ok(DbExecuteResult::simple(
+            vec!["result".into()],
+            vec![Value::Object(row)],
+            1,
+            started.elapsed().as_millis(),
+        ))
     }
 }
 
@@ -1811,12 +1811,12 @@ pub async fn duckdb_execute(
         .unwrap_or_default();
     let row_count = rows.len();
 
-    Ok(DbExecuteResult {
+    Ok(DbExecuteResult::simple(
         columns,
-        rows: rows.into_iter().map(Value::Object).collect(),
+        rows.into_iter().map(Value::Object).collect(),
         row_count,
-        duration_ms: started.elapsed().as_millis(),
-    })
+        started.elapsed().as_millis(),
+    ))
 }
 
 #[allow(dead_code)]

@@ -4879,3 +4879,433 @@ tbody tr:hover td {
 :root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   v0.2.0: CodeMirror 6 SQL Editor, URI Parser, mTLS Certs, Multi-Result & Processlist
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --cm-kw: #0f6e56;
+  --cm-str: #b45309;
+  --cm-num: #1d4ed8;
+  --cm-comment: #64748b;
+  --cm-op: #475569;
+  --cm-fn: #7c3aed;
+  --cm-type: #0369a1;
+  --cm-ident: #0f172a;
+}
+
+:root[data-theme="dark"] {
+  --cm-kw: #34d399;
+  --cm-str: #fbbf24;
+  --cm-num: #60a5fa;
+  --cm-comment: #64748b;
+  --cm-op: #94a3b8;
+  --cm-fn: #c084fc;
+  --cm-type: #38bdf8;
+  --cm-ident: #e2e8f0;
+}
+
+.sql-cm-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sql-cm-host .cm-editor {
+  height: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  background: transparent;
+  color: var(--text);
+}
+
+.sql-cm-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.sql-cm-host .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+}
+
+.sql-cm-host .cm-content {
+  padding: 8px 6px;
+  caret-color: var(--accent, #0f6e56);
+}
+
+.sql-cm-host .cm-gutters {
+  background: var(--bg-soft, #f8fafc);
+  color: var(--muted, #64748b);
+  border-right: 1px solid var(--border, #e2e8f0);
+  min-width: 38px;
+}
+
+.sql-cm-host .cm-activeLineGutter {
+  background: rgba(15, 110, 86, 0.08);
+  color: var(--text);
+}
+
+.sql-cm-host .cm-activeLine {
+  background: rgba(15, 110, 86, 0.045);
+}
+
+.sql-cm-host .cm-cursor {
+  border-left-color: var(--accent, #0f6e56);
+}
+
+.sql-cm-host .cm-selectionBackground,
+.sql-cm-host .cm-content ::selection {
+  background: rgba(15, 110, 86, 0.22) !important;
+}
+
+.sql-cm-host .cm-tooltip.cm-tooltip-autocomplete {
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 8px;
+  background: var(--card, #ffffff);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.sql-cm-host .cm-tooltip-autocomplete > ul > li {
+  padding: 4px 10px;
+}
+
+.sql-cm-host .cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--accent, #0f6e56);
+  color: #ffffff;
+}
+
+.sql-cm-host .cm-completionDetail {
+  opacity: 0.72;
+  margin-left: 8px;
+  font-size: 11px;
+}
+
+:root[data-theme="dark"] .sql-cm-host .cm-gutters {
+  background: #0b1120;
+  border-right-color: #1e293b;
+  color: #64748b;
+}
+
+:root[data-theme="dark"] .sql-cm-host .cm-activeLineGutter {
+  background: rgba(52, 211, 153, 0.12);
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .sql-cm-host .cm-activeLine {
+  background: rgba(52, 211, 153, 0.06);
+}
+
+:root[data-theme="dark"] .sql-cm-host .cm-cursor {
+  border-left-color: #34d399;
+}
+
+:root[data-theme="dark"] .sql-cm-host .cm-selectionBackground {
+  background: rgba(52, 211, 153, 0.25) !important;
+}
+
+:root[data-theme="dark"] .sql-cm-host .cm-tooltip.cm-tooltip-autocomplete {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+/* 查询行数上限选择器 */
+.sql-rowcap-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted, #64748b);
+  padding: 0 4px;
+}
+
+.sql-rowcap-select select {
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--card, #fff);
+  color: var(--text);
+}
+
+/* 多结果集子标签 & 截断提示 */
+.result-set-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.result-set-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: transparent;
+  color: var(--muted, #64748b);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.result-set-tab.active {
+  background: rgba(15, 110, 86, 0.1);
+  border-color: var(--accent, #0f6e56);
+  color: var(--accent, #0f6e56);
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] .result-set-tab.active {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: #34d399;
+  color: #6ee7b7;
+}
+
+.result-truncated-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+  color: #b45309;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .result-truncated-banner {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+
+/* 连接 URI 一键解析导入栏 & mTLS 证书区 */
+.uri-import-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 14px;
+  border: 1px dashed var(--border, #cbd5e1);
+  border-radius: 8px;
+  background: var(--bg-soft, #f8fafc);
+}
+
+.uri-import-bar input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  outline: none;
+}
+
+.tls-certs-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--bg-soft, #f8fafc);
+}
+
+.tls-certs-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+
+.ssh-agent-hint {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(15, 110, 86, 0.08);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+:root[data-theme="dark"] .uri-import-bar,
+:root[data-theme="dark"] .tls-certs-box {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+:root[data-theme="dark"] .ssh-agent-hint {
+  background: rgba(52, 211, 153, 0.1);
+}
+
+/* 实时活动会话监控弹窗 (ProcessListModal) */
+.modal.modal-xl.processlist-modal {
+  width: min(1120px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.processlist-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+
+.processlist-stats,
+.processlist-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.processlist-stats .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--bg-soft, #f1f5f9);
+  color: var(--text);
+}
+
+.processlist-stats .badge-active {
+  background: rgba(15, 110, 86, 0.12);
+  color: #0f6e56;
+}
+
+.processlist-stats .badge-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.processlist-stats .badge-readonly {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.compact-select {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--card, #fff);
+  color: var(--text);
+}
+
+.processlist-table-wrap {
+  flex: 1;
+  min-height: 260px;
+  overflow: auto;
+}
+
+.proc-sql-cell {
+  max-width: 380px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proc-state {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-soft, #f1f5f9);
+}
+
+.proc-state.is-active {
+  background: rgba(15, 110, 86, 0.14);
+  color: #0f6e56;
+  font-weight: 600;
+}
+
+.proc-wait {
+  font-size: 11px;
+  color: #b45309;
+  margin-top: 2px;
+}
+
+.proc-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pill-self {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: rgba(59, 130, 246, 0.15);
+  color: #1d4ed8;
+}
+
+.proc-row-warn {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.proc-row-danger {
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.text-warn {
+  color: #d97706;
+  font-weight: 600;
+}
+
+.text-danger {
+  color: #dc2626;
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] .processlist-stats .badge {
+  background: #1e293b;
+  color: #e2e8f0;
+}
+:root[data-theme="dark"] .processlist-stats .badge-active,
+:root[data-theme="dark"] .proc-state.is-active {
+  background: rgba(52, 211, 153, 0.18);
+  color: #6ee7b7;
+}
+:root[data-theme="dark"] .processlist-stats .badge-warn,
+:root[data-theme="dark"] .proc-wait {
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .processlist-stats .badge-readonly {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+:root[data-theme="dark"] .proc-state {
+  background: #1e293b;
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] .compact-select,
+:root[data-theme="dark"] .sql-rowcap-select select {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}

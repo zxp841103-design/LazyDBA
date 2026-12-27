@@ -1,6 +1,10 @@
 //! Schema 浏览模块 —— 获取数据库表结构与示例数据
 //! 支持 MySQL / PostgreSQL / SQLite / Redis
-use crate::db_connect::{open_mysql_pool, open_postgres_pool, redis_url_for_cfg, PoolManager, QueryManager};
+use crate::db_connect::{
+    open_mysql_pool, open_postgres_pool, redis_url_for_cfg, send_server_cancel, PoolManager,
+    QueryManager, ServerCancelTarget,
+};
+use futures_util::TryStreamExt;
 use crate::model::{ConnectionConfig, DbKind};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Column};
@@ -1820,7 +1824,10 @@ pub async fn db_apply_row_changes(
     }
 }
 
-/// 通用 SQL 执行结果
+pub const DEFAULT_QUERY_MAX_ROWS: usize = 5_000;
+pub const HARD_QUERY_MAX_ROWS: usize = 100_000;
+
+/// 通用 SQL 执行结果（支持大结果集安全截断与多语句多结果集）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbExecuteResult {
@@ -1828,6 +1835,47 @@ pub struct DbExecuteResult {
     pub rows: Vec<serde_json::Value>,
     pub row_count: usize,
     pub duration_ms: u128,
+    /// 结果是否因触达单次查询行数上限而被安全截断
+    #[serde(default)]
+    pub truncated: bool,
+    /// 本次生效的行数上限
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+    /// 多语句执行时对应的 SQL 文本
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement: Option<String>,
+    /// 多语句顺序执行返回的全部结果集（单语句为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sets: Option<Vec<DbExecuteResult>>,
+}
+
+impl DbExecuteResult {
+    pub fn simple(
+        columns: Vec<String>,
+        rows: Vec<serde_json::Value>,
+        row_count: usize,
+        duration_ms: u128,
+    ) -> Self {
+        Self {
+            columns,
+            rows,
+            row_count,
+            duration_ms,
+            truncated: false,
+            max_rows: None,
+            statement: None,
+            result_sets: None,
+        }
+    }
+
+    pub fn apply_row_limit(&mut self, max_rows: usize) {
+        self.max_rows = Some(max_rows);
+        if self.rows.len() > max_rows {
+            self.rows.truncate(max_rows);
+            self.row_count = self.rows.len();
+            self.truncated = true;
+        }
+    }
 }
 
 const REDIS_READ_COMMANDS: &[&str] = &[
@@ -1994,7 +2042,22 @@ pub async fn db_cancel_query(
     Ok(queries.cancel(&query_id).await)
 }
 
-/// 通用 SQL 执行（MySQL / PostgreSQL / SQLite / Redis），支持只读拦截、超时与取消
+fn is_read_statement(sql: &str) -> bool {
+    let stripped = strip_leading_sql_comments(sql);
+    let upper = stripped.to_ascii_uppercase();
+    upper.starts_with("SELECT")
+        || upper.starts_with("SHOW")
+        || upper.starts_with("DESCRIBE")
+        || upper.starts_with("DESC ")
+        || upper.starts_with("EXPLAIN")
+        || upper.starts_with("PRAGMA")
+        || upper.starts_with("WITH")
+        || upper.starts_with("VALUES")
+        || upper.starts_with("TABLE")
+}
+
+/// 通用 SQL 执行（MySQL / PostgreSQL / SQLite / Redis / 扩展引擎）
+/// 支持只读拦截、服务端真实取消、超时自动中断、大查询行数上限保护与多语句多结果集
 #[tauri::command]
 pub async fn db_execute(
     pools: State<'_, PoolManager>,
@@ -2004,6 +2067,7 @@ pub async fn db_execute(
     sql: String,
     query_id: Option<String>,
     timeout_secs: Option<u64>,
+    max_rows: Option<usize>,
 ) -> Result<DbExecuteResult, String> {
     let cfg = store.resolve_secrets(cfg);
     let sql = sql.trim();
@@ -2011,44 +2075,132 @@ pub async fn db_execute(
         return Err("SQL 语句不能为空".into());
     }
 
-    if cfg.read_only == Some(true) && !is_read_only_sql(sql, cfg.kind) {
-        return Err("当前连接处于只读模式，已拦截写操作".into());
+    let effective_max_rows = max_rows
+        .unwrap_or(DEFAULT_QUERY_MAX_ROWS)
+        .clamp(1, HARD_QUERY_MAX_ROWS);
+
+    // 对关系型/SQL 引擎拆分多条语句；Redis / MongoDB 保持整条命令原样执行
+    let statements: Vec<String> = if matches!(cfg.kind, DbKind::Redis | DbKind::MongoDb) {
+        vec![sql.to_string()]
+    } else {
+        let split = crate::import::split_sql_statements(sql);
+        if split.is_empty() {
+            vec![sql.to_string()]
+        } else {
+            split
+        }
+    };
+
+    if cfg.read_only == Some(true) {
+        for stmt in &statements {
+            if !is_read_only_sql(stmt, cfg.kind) {
+                return Err("当前连接处于只读模式，已拦截写操作".into());
+            }
+        }
     }
 
-    let stripped = strip_leading_sql_comments(sql);
-    let upper = stripped.to_ascii_uppercase();
-    let is_read = upper.starts_with("SELECT")
-        || upper.starts_with("SHOW")
-        || upper.starts_with("DESCRIBE")
-        || upper.starts_with("DESC ")
-        || upper.starts_with("EXPLAIN")
-        || upper.starts_with("PRAGMA")
-        || upper.starts_with("WITH");
-
     let timeout = Duration::from_secs(timeout_secs.unwrap_or(60).clamp(1, 600));
-    let cancel_rx = match query_id.as_deref() {
-        Some(qid) if !qid.is_empty() => Some(queries.register(qid).await),
-        _ => None,
+    let qid_owned = query_id.filter(|s| !s.is_empty());
+    let cancel_rx = match qid_owned.as_deref() {
+        Some(qid) => Some(queries.register(qid).await),
+        None => None,
     };
 
     let exec_fut = async {
-        match cfg.kind {
-            DbKind::MySql | DbKind::MariaDb | DbKind::TiDb | DbKind::OceanBase => {
-                mysql_execute(&pools, &cfg, sql, is_read).await
-            }
-            DbKind::Postgres => postgres_execute(&pools, &cfg, sql, is_read).await,
-            DbKind::Redis => redis_execute(&cfg, sql).await,
-            DbKind::Sqlite => sqlite_execute(&cfg, sql, is_read).await,
-            DbKind::Mssql => crate::drivers_ext::mssql_execute(&cfg, sql, timeout.as_secs()).await,
-            DbKind::MongoDb => {
-                crate::drivers_ext::mongodb_execute(&cfg, sql, timeout.as_secs()).await
-            }
-            DbKind::ClickHouse => {
-                crate::drivers_ext::clickhouse_execute(&cfg, sql, timeout.as_secs()).await
-            }
-            DbKind::DuckDb => {
-                crate::drivers_ext::duckdb_execute(&cfg, sql, timeout.as_secs()).await
-            }
+        let total_started = std::time::Instant::now();
+        let mut results: Vec<DbExecuteResult> = Vec::with_capacity(statements.len());
+
+        for stmt in &statements {
+            let is_read = is_read_statement(stmt);
+            let mut single = match cfg.kind {
+                DbKind::MySql | DbKind::MariaDb | DbKind::TiDb | DbKind::OceanBase => {
+                    mysql_execute(
+                        &pools,
+                        &queries,
+                        qid_owned.as_deref(),
+                        &cfg,
+                        stmt,
+                        is_read,
+                        effective_max_rows,
+                    )
+                    .await?
+                }
+                DbKind::Postgres => {
+                    postgres_execute(
+                        &pools,
+                        &queries,
+                        qid_owned.as_deref(),
+                        &cfg,
+                        stmt,
+                        is_read,
+                        effective_max_rows,
+                    )
+                    .await?
+                }
+                DbKind::Redis => redis_execute(&cfg, stmt).await?,
+                DbKind::Sqlite => {
+                    sqlite_execute(
+                        &queries,
+                        qid_owned.as_deref(),
+                        &cfg,
+                        stmt,
+                        is_read,
+                        effective_max_rows,
+                    )
+                    .await?
+                }
+                DbKind::Mssql => {
+                    let mut r =
+                        crate::drivers_ext::mssql_execute(&cfg, stmt, timeout.as_secs()).await?;
+                    r.apply_row_limit(effective_max_rows);
+                    r
+                }
+                DbKind::MongoDb => {
+                    let mut r =
+                        crate::drivers_ext::mongodb_execute(&cfg, stmt, timeout.as_secs()).await?;
+                    r.apply_row_limit(effective_max_rows);
+                    r
+                }
+                DbKind::ClickHouse => {
+                    let mut r =
+                        crate::drivers_ext::clickhouse_execute(&cfg, stmt, timeout.as_secs())
+                            .await?;
+                    r.apply_row_limit(effective_max_rows);
+                    r
+                }
+                DbKind::DuckDb => {
+                    let mut r =
+                        crate::drivers_ext::duckdb_execute(&cfg, stmt, timeout.as_secs()).await?;
+                    r.apply_row_limit(effective_max_rows);
+                    r
+                }
+            };
+            single.statement = Some(stmt.clone());
+            results.push(single);
+        }
+
+        if results.len() == 1 {
+            let mut only = results.remove(0);
+            only.statement = None;
+            Ok(only)
+        } else {
+            let primary = results
+                .iter()
+                .find(|r| !r.columns.is_empty() && r.columns.as_slice() != ["affected_rows"])
+                .or_else(|| results.last())
+                .cloned()
+                .unwrap_or_else(|| DbExecuteResult::simple(vec![], vec![], 0, 0));
+            let any_truncated = results.iter().any(|r| r.truncated);
+            Ok(DbExecuteResult {
+                columns: primary.columns,
+                rows: primary.rows,
+                row_count: primary.row_count,
+                duration_ms: total_started.elapsed().as_millis(),
+                truncated: any_truncated,
+                max_rows: Some(effective_max_rows),
+                statement: primary.statement,
+                result_sets: Some(results),
+            })
         }
     };
 
@@ -2056,8 +2208,15 @@ pub async fn db_execute(
         Some(rx) => {
             tokio::select! {
                 res = exec_fut => res,
-                _ = rx => Err("已停止等待查询。若涉及写入，请刷新核对执行结果后再重试".into()),
-                _ = tokio::time::sleep(timeout) => Err(format!("查询超时（{}秒）。若涉及写入，请刷新核对执行结果后再重试", timeout.as_secs())),
+                _ = rx => Err("查询已取消（已向数据库服务端发送终止指令）。若涉及写入，请刷新核对结果".into()),
+                _ = tokio::time::sleep(timeout) => {
+                    if let Some(qid) = qid_owned.as_deref() {
+                        if let Some(target) = queries.take_server_target(qid).await {
+                            send_server_cancel(target).await;
+                        }
+                    }
+                    Err(format!("查询超时（{}秒，已尝试向服务端取消查询）。若涉及写入，请刷新核对结果", timeout.as_secs()))
+                }
             }
         }
         None => {
@@ -2068,10 +2227,8 @@ pub async fn db_execute(
         }
     };
 
-    if let Some(qid) = query_id.as_deref() {
-        if !qid.is_empty() {
-            queries.finish(qid).await;
-        }
+    if let Some(qid) = qid_owned.as_deref() {
+        queries.finish(qid).await;
     }
     if let Err(ref err) = result {
         if is_connection_broken_error(err) {
@@ -2082,58 +2239,111 @@ pub async fn db_execute(
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// MySQL 通用执行
+// MySQL 通用执行（支持 CONNECTION_ID 服务端取消与流式行数上限保护）
 // ──────────────────────────────────────────────────────────────────────────────
 
 async fn mysql_execute(
     pools: &PoolManager,
+    queries: &QueryManager,
+    query_id: Option<&str>,
     cfg: &ConnectionConfig,
     sql: &str,
     is_read: bool,
+    max_rows: usize,
 ) -> Result<DbExecuteResult, String> {
-    use std::time::Instant;
     use sqlx::Connection;
+    use std::time::Instant;
 
     let started = Instant::now();
     let pool = pools.get_mysql_pool(cfg).await?;
     let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     connection.close_on_drop();
 
+    // 获取当前会话 CONNECTION_ID 并注册服务端取消目标（KILL QUERY <id>）
+    if let Some(qid) = query_id {
+        if let Ok(conn_id) = sqlx::query_scalar::<_, u64>("SELECT CONNECTION_ID()")
+            .fetch_one(&mut *connection)
+            .await
+        {
+            queries
+                .set_server_target(
+                    qid,
+                    ServerCancelTarget::MySql {
+                        pool: pool.clone(),
+                        conn_id,
+                    },
+                )
+                .await;
+        }
+    }
+
     if is_read || cfg.read_only == Some(true) {
-        let rows = if cfg.read_only == Some(true) {
-            let mut transaction = connection.begin_with("START TRANSACTION READ ONLY").await.map_err(|error| error.to_string())?;
-            let rows = sqlx::query(sql).fetch_all(&mut *transaction).await.map_err(|error| error.to_string())?;
-            transaction.rollback().await.map_err(|error| error.to_string())?;
-            rows
-        } else {
-            sqlx::query(sql).fetch_all(&mut *connection).await.map_err(|error| format!("查询失败: {error}"))?
-        };
+        let mut columns: Vec<String> = Vec::new();
+        let mut json_rows: Vec<serde_json::Value> = Vec::new();
+        let mut truncated = false;
 
-        let columns: Vec<String> = if let Some(first) = rows.first() {
-            first.columns().iter().map(|c| c.name().to_string()).collect()
+        if cfg.read_only == Some(true) {
+            let mut transaction = connection
+                .begin_with("START TRANSACTION READ ONLY")
+                .await
+                .map_err(|error| error.to_string())?;
+            {
+                let mut stream = sqlx::query(sql).fetch(&mut *transaction);
+                while let Some(row) = stream
+                    .try_next()
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    if columns.is_empty() {
+                        columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                    }
+                    if json_rows.len() >= max_rows {
+                        truncated = true;
+                        break;
+                    }
+                    let mut map = serde_json::Map::new();
+                    for col in row.columns() {
+                        let idx = col.ordinal();
+                        let name = col.name().to_string();
+                        map.insert(name, mysql_val_to_json(&row, idx));
+                    }
+                    json_rows.push(serde_json::Value::Object(map));
+                }
+            }
+            let _ = transaction.rollback().await;
         } else {
-            vec![]
-        };
-
-        let json_rows: Vec<serde_json::Value> = rows
-            .into_iter()
-            .map(|row| {
+            let mut stream = sqlx::query(sql).fetch(&mut *connection);
+            while let Some(row) = stream
+                .try_next()
+                .await
+                .map_err(|error| format!("查询失败: {error}"))?
+            {
+                if columns.is_empty() {
+                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                }
+                if json_rows.len() >= max_rows {
+                    truncated = true;
+                    break;
+                }
                 let mut map = serde_json::Map::new();
                 for col in row.columns() {
                     let idx = col.ordinal();
                     let name = col.name().to_string();
-                    let val: serde_json::Value = mysql_val_to_json(&row, idx);
-                    map.insert(name, val);
+                    map.insert(name, mysql_val_to_json(&row, idx));
                 }
-                serde_json::Value::Object(map)
-            })
-            .collect();
+                json_rows.push(serde_json::Value::Object(map));
+            }
+        }
 
         Ok(DbExecuteResult {
             row_count: json_rows.len(),
             columns,
             rows: json_rows,
             duration_ms: started.elapsed().as_millis(),
+            truncated,
+            max_rows: Some(max_rows),
+            statement: None,
+            result_sets: None,
         })
     } else {
         let affected = sqlx::query(sql)
@@ -2141,68 +2351,121 @@ async fn mysql_execute(
             .await
             .map_err(|e| format!("执行失败: {}", e))?
             .rows_affected();
-        Ok(DbExecuteResult {
-            row_count: 0,
-            columns: vec!["affected_rows".into()],
-            rows: vec![serde_json::json!({ "affected_rows": affected })],
-            duration_ms: started.elapsed().as_millis(),
-        })
+        Ok(DbExecuteResult::simple(
+            vec!["affected_rows".into()],
+            vec![serde_json::json!({ "affected_rows": affected })],
+            0,
+            started.elapsed().as_millis(),
+        ))
     }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// PostgreSQL 通用执行
+// PostgreSQL 通用执行（支持 pg_cancel_backend 服务端取消与流式行数上限保护）
 // ──────────────────────────────────────────────────────────────────────────────
 
 async fn postgres_execute(
     pools: &PoolManager,
+    queries: &QueryManager,
+    query_id: Option<&str>,
     cfg: &ConnectionConfig,
     sql: &str,
     is_read: bool,
+    max_rows: usize,
 ) -> Result<DbExecuteResult, String> {
-    use std::time::Instant;
     use sqlx::Connection;
+    use std::time::Instant;
 
     let started = Instant::now();
     let pool = pools.get_postgres_pool(cfg).await?;
     let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     connection.close_on_drop();
 
+    // 获取当前会话 PID 并注册服务端取消目标（pg_cancel_backend）
+    if let Some(qid) = query_id {
+        if let Ok(pid) = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+        {
+            queries
+                .set_server_target(
+                    qid,
+                    ServerCancelTarget::Postgres {
+                        pool: pool.clone(),
+                        pid,
+                    },
+                )
+                .await;
+        }
+    }
+
     if is_read || cfg.read_only == Some(true) {
-        let rows = if cfg.read_only == Some(true) {
-            let mut transaction = connection.begin_with("BEGIN READ ONLY").await.map_err(|error| error.to_string())?;
-            let rows = sqlx::query(sql).fetch_all(&mut *transaction).await.map_err(|error| error.to_string())?;
-            transaction.rollback().await.map_err(|error| error.to_string())?;
-            rows
-        } else {
-            sqlx::query(sql).fetch_all(&mut *connection).await.map_err(|error| format!("查询失败: {error}"))?
-        };
+        let mut columns: Vec<String> = Vec::new();
+        let mut json_rows: Vec<serde_json::Value> = Vec::new();
+        let mut truncated = false;
 
-        let columns: Vec<String> = if let Some(first) = rows.first() {
-            first.columns().iter().map(|c| c.name().to_string()).collect()
+        if cfg.read_only == Some(true) {
+            let mut transaction = connection
+                .begin_with("BEGIN READ ONLY")
+                .await
+                .map_err(|error| error.to_string())?;
+            {
+                let mut stream = sqlx::query(sql).fetch(&mut *transaction);
+                while let Some(row) = stream
+                    .try_next()
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    if columns.is_empty() {
+                        columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                    }
+                    if json_rows.len() >= max_rows {
+                        truncated = true;
+                        break;
+                    }
+                    let mut map = serde_json::Map::new();
+                    for col in row.columns() {
+                        let idx = col.ordinal();
+                        let name = col.name().to_string();
+                        map.insert(name, postgres_val_to_json(&row, idx));
+                    }
+                    json_rows.push(serde_json::Value::Object(map));
+                }
+            }
+            let _ = transaction.rollback().await;
         } else {
-            vec![]
-        };
-
-        let json_rows: Vec<serde_json::Value> = rows
-            .into_iter()
-            .map(|row| {
+            let mut stream = sqlx::query(sql).fetch(&mut *connection);
+            while let Some(row) = stream
+                .try_next()
+                .await
+                .map_err(|error| format!("查询失败: {error}"))?
+            {
+                if columns.is_empty() {
+                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                }
+                if json_rows.len() >= max_rows {
+                    truncated = true;
+                    break;
+                }
                 let mut map = serde_json::Map::new();
                 for col in row.columns() {
                     let idx = col.ordinal();
                     let name = col.name().to_string();
-                    let val: serde_json::Value = postgres_val_to_json(&row, idx);
-                    map.insert(name, val);
+                    map.insert(name, postgres_val_to_json(&row, idx));
                 }
-                serde_json::Value::Object(map)
-            })
-            .collect();
+                json_rows.push(serde_json::Value::Object(map));
+            }
+        }
 
         Ok(DbExecuteResult {
             row_count: json_rows.len(),
             columns,
             rows: json_rows,
             duration_ms: started.elapsed().as_millis(),
+            truncated,
+            max_rows: Some(max_rows),
+            statement: None,
+            result_sets: None,
         })
     } else {
         let affected = sqlx::query(sql)
@@ -2210,28 +2473,33 @@ async fn postgres_execute(
             .await
             .map_err(|e| format!("执行失败: {}", e))?
             .rows_affected();
-        Ok(DbExecuteResult {
-            row_count: 0,
-            columns: vec!["affected_rows".into()],
-            rows: vec![serde_json::json!({ "affected_rows": affected })],
-            duration_ms: started.elapsed().as_millis(),
-        })
+        Ok(DbExecuteResult::simple(
+            vec!["affected_rows".into()],
+            vec![serde_json::json!({ "affected_rows": affected })],
+            0,
+            started.elapsed().as_millis(),
+        ))
     }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// SQLite 通用执行
+// SQLite 通用执行（支持 InterruptHandle 中断与流式行数上限保护）
 // ──────────────────────────────────────────────────────────────────────────────
 
 async fn sqlite_execute(
+    queries: &QueryManager,
+    query_id: Option<&str>,
     cfg: &ConnectionConfig,
     sql: &str,
     is_read: bool,
+    max_rows: usize,
 ) -> Result<DbExecuteResult, String> {
     let path = cfg.database.clone();
     let sql = sql.to_string();
     let read_only = cfg.read_only == Some(true);
-    tokio::task::spawn_blocking(move || {
+    let (handle_tx, handle_rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
+
+    let join = tokio::task::spawn_blocking(move || {
         use rusqlite::{types::Value as SqlValue, OpenFlags};
         use std::time::Instant;
 
@@ -2243,14 +2511,18 @@ async fn sqlite_execute(
         }
         .map_err(|e| format!("打开 SQLite 失败: {e}"))?;
 
+        let _ = handle_tx.send(conn.get_interrupt_handle());
+
         if read_only {
-            conn.pragma_update(None, "query_only", true).map_err(|error| error.to_string())?;
+            conn.pragma_update(None, "query_only", true)
+                .map_err(|error| error.to_string())?;
         }
         if is_read {
             let mut stmt = conn.prepare(&sql).map_err(|e| format!("SQL 解析失败: {e}"))?;
             let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
             let mut rows = Vec::new();
-            let iter = stmt
+            let mut truncated = false;
+            let mut iter = stmt
                 .query_map([], |row| {
                     let mut map = serde_json::Map::new();
                     for (i, col) in columns.iter().enumerate() {
@@ -2260,14 +2532,20 @@ async fn sqlite_execute(
                             SqlValue::Integer(n) => serde_json::Value::from(n),
                             SqlValue::Real(f) => serde_json::Value::from(f),
                             SqlValue::Text(s) => serde_json::Value::String(s),
-                            SqlValue::Blob(b) => serde_json::Value::String(format!("<blob: {} bytes>", b.len())),
+                            SqlValue::Blob(b) => {
+                                serde_json::Value::String(format!("<blob: {} bytes>", b.len()))
+                            }
                         };
                         map.insert(col.clone(), jv);
                     }
                     Ok(serde_json::Value::Object(map))
                 })
                 .map_err(|e| format!("查询失败: {e}"))?;
-            for r in iter {
+            while let Some(r) = iter.next() {
+                if rows.len() >= max_rows {
+                    truncated = true;
+                    break;
+                }
                 rows.push(r.map_err(|e| format!("行读取失败: {e}"))?);
             }
             Ok(DbExecuteResult {
@@ -2275,20 +2553,33 @@ async fn sqlite_execute(
                 columns,
                 rows,
                 duration_ms: started.elapsed().as_millis(),
+                truncated,
+                max_rows: Some(max_rows),
+                statement: None,
+                result_sets: None,
             })
         } else {
-            conn.execute_batch(&sql).map_err(|e| format!("执行失败: {e}"))?;
+            conn.execute_batch(&sql)
+                .map_err(|e| format!("执行失败: {e}"))?;
             let affected = conn.changes();
-            Ok(DbExecuteResult {
-                row_count: 0,
-                columns: vec!["affected_rows".into()],
-                rows: vec![serde_json::json!({ "affected_rows": affected })],
-                duration_ms: started.elapsed().as_millis(),
-            })
+            Ok(DbExecuteResult::simple(
+                vec!["affected_rows".into()],
+                vec![serde_json::json!({ "affected_rows": affected })],
+                0,
+                started.elapsed().as_millis(),
+            ))
         }
-    })
-    .await
-    .map_err(|e| format!("执行任务异常: {e}"))?
+    });
+
+    if let Some(qid) = query_id {
+        if let Ok(ih) = handle_rx.await {
+            queries
+                .set_server_target(qid, ServerCancelTarget::Sqlite(ih))
+                .await;
+        }
+    }
+
+    join.await.map_err(|e| format!("执行任务异常: {e}"))?
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -2355,12 +2646,13 @@ async fn redis_execute(cfg: &ConnectionConfig, sql: &str) -> Result<DbExecuteRes
         Err(e) => return Err(format!("Redis 命令执行失败: {}", e)),
     };
 
-    Ok(DbExecuteResult {
-        row_count: rows.len(),
+    let count = rows.len();
+    Ok(DbExecuteResult::simple(
         columns,
         rows,
-        duration_ms: started.elapsed().as_millis(),
-    })
+        count,
+        started.elapsed().as_millis(),
+    ))
 }
 
 fn redis_value_to_json(v: redis::Value) -> serde_json::Value {
@@ -2544,6 +2836,40 @@ mod tests {
         assert!(!cols.iter().find(|c| c.name == "amount").unwrap().is_foreign_key);
 
         drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn sqlite_execute_enforces_max_rows_and_sets_truncated_flag() {
+        let path = std::env::temp_dir().join(format!("lazydba-cap-{}.db", uuid::Uuid::new_v4()));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE nums (id INTEGER PRIMARY KEY);
+                 INSERT INTO nums VALUES (1),(2),(3),(4),(5),(6),(7);",
+            )
+            .unwrap();
+        }
+        let cfg = ConnectionConfig {
+            kind: DbKind::Sqlite,
+            database: path.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let qm = QueryManager::new();
+        let res = sqlite_execute(&qm, None, &cfg, "SELECT id FROM nums ORDER BY id", true, 3)
+            .await
+            .unwrap();
+        assert_eq!(res.row_count, 3);
+        assert_eq!(res.rows.len(), 3);
+        assert!(res.truncated);
+        assert_eq!(res.max_rows, Some(3));
+
+        let full = sqlite_execute(&qm, None, &cfg, "SELECT id FROM nums ORDER BY id", true, 10)
+            .await
+            .unwrap();
+        assert_eq!(full.row_count, 7);
+        assert!(!full.truncated);
+
         let _ = std::fs::remove_file(path);
     }
 }

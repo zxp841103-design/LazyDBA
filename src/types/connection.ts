@@ -80,7 +80,7 @@ export function effectiveSslMode(cfg: Pick<ConnectionConfig, "ssl" | "sslMode">)
 export type EnvTag = "dev" | "test" | "prod";
 
 /** SSH 认证方式 */
-export type SshAuth = "password" | "key";
+export type SshAuth = "password" | "key" | "agent";
 
 /** 可选 SSH 隧道配置 */
 export interface SshConfig {
@@ -113,6 +113,12 @@ export interface ConnectionConfig {
   ssl?: boolean;
   /** 细粒度 SSL/TLS 校验模式 */
   sslMode?: SslMode;
+  /** 自定义 CA 根证书路径（PEM） */
+  sslCaPath?: string;
+  /** 客户端 mTLS 证书路径（PEM） */
+  sslCertPath?: string;
+  /** 客户端 mTLS 私钥路径（PEM） */
+  sslKeyPath?: string;
   ssh?: SshConfig;
   /** 环境标签：dev / test / prod */
   env?: EnvTag;

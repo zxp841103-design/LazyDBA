@@ -7,6 +7,12 @@ All notable changes to **LazyDBA (懒人DBA)** are documented in this file.
 
 ## [Unreleased]
 
+### Added / 新增
+- **CodeMirror 6 SQL Editor & Multi-Result Sets / CodeMirror 6 编辑器与多结果集**：Upgraded the SQL editor to CodeMirror 6 with light/dark syntax highlighting, multi-table `FROM`/`JOIN` alias column autocomplete, live inline syntax diagnostics, and sequential multi-statement execution returning per-statement result tabs. / SQL 编辑器升级为 CodeMirror 6，支持浅/深双主题语法高亮、多表 `FROM`/`JOIN` 别名字段智能补全、实时内联语法错误波浪线，以及多语句顺序执行分标签展示结果集。
+- **True Server-Side Query Cancellation & Row Cap Guard / 服务端真实查询取消与大结果集保护**：Wired MySQL `KILL QUERY`, PostgreSQL `pg_cancel_backend`, and SQLite `InterruptHandle` into query cancellation and timeouts; added streaming query reads with a configurable row cap (default 5,000) and truncation banner to prevent OOM. / 查询取消与超时改为向数据库服务端下发真实取消指令（MySQL `KILL QUERY` / PostgreSQL `pg_cancel_backend` / SQLite `InterruptHandle`），并新增流式查询默认行数上限保护（默认 5,000 行，可调）与截断提示。
+- **URI Parser, Custom CA/mTLS & `ssh-agent` / 连接 URI 一键解析、自定义 CA/mTLS 与 `ssh-agent`**：Added one-click connection URI parsing (`postgres://`, `mysql://`, `redis://`, `mongodb://`, `mssql://`, `clickhouse://`, `sqlite://`, etc.), custom CA root & client mTLS PEM certificates (`sslCaPath`/`sslCertPath`/`sslKeyPath`), and local `ssh-agent` (`SSH_AUTH_SOCK`) tunnel authentication. / 新增连接字符串一键解析填充、自定义 CA 根证书与客户端 mTLS 证书路径配置，以及本机 `ssh-agent` 隧道认证。
+- **Real-Time Server Activity & Processlist / 实时活动会话监控与一键 Kill**：Added live session monitoring (`SHOW FULL PROCESSLIST` / `pg_stat_activity`) with auto-refresh, slow-query highlighting, filtering, and guarded cancel-query / terminate-session actions (read-only protected & audit logged). / 新增实时活动会话监控弹窗，支持自动刷新、慢查询高亮、筛选，以及带只读拦截和审计记录的一键取消查询 / 终止会话。
+
 ---
 
 ## [0.1.0] - 2026-12-27

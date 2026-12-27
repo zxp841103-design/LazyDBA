@@ -1,6 +1,7 @@
 // 库入口：注册命令、托管状态、启动应用
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod conn;
 mod groups;
 mod structure;
@@ -332,6 +333,8 @@ pub fn run() {
             redis_key_delete,
             db_execute,
             db_cancel_query,
+            activity::db_process_list,
+            activity::db_kill_process,
             db_export_csv,
             navicat_import,
             sync_list,

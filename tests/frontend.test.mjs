@@ -24,6 +24,8 @@ import {
   isMysqlCompatible,
 } from "../src/types/connection.ts";
 import { t } from "../src/i18n/index.ts";
+import { applyParsedUriToForm, parseConnectionUri } from "../src/utils/connectionUri.ts";
+import { extractSqlTableAliases } from "../src/utils/sqlAlias.ts";
 
 test("quoteIdent escapes identifiers per dialect", () => {
   assert.equal(quoteIdent("mysql", "a`b"), "`a``b`");
@@ -98,4 +100,65 @@ test("cleanErr, diagStageBadge, tableBaseName, envBadgeLabel and syncModeLabel",
   assert.equal(syncModeLabel("structure", "en"), "Structure Only");
   assert.equal(t("en", "navSync"), "Sync");
   assert.equal(t("zh", "navSync"), "同步");
+});
+
+test("parseConnectionUri parses major DB URIs, encoded credentials, and TLS params", () => {
+  const pg = parseConnectionUri(
+    "postgresql://ops:p%40ss%231@db.prod.local:5433/orders?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem",
+  );
+  assert.equal(pg.kind, "postgres");
+  assert.equal(pg.host, "db.prod.local");
+  assert.equal(pg.port, 5433);
+  assert.equal(pg.database, "orders");
+  assert.equal(pg.username, "ops");
+  assert.equal(pg.password, "p@ss#1");
+  assert.equal(pg.ssl, true);
+  assert.equal(pg.sslMode, "verify-full");
+  assert.equal(pg.sslCaPath, "/etc/ssl/ca.pem");
+
+  const redis = parseConnectionUri("rediss://:topsecret@cache.internal:6380/2");
+  assert.equal(redis.kind, "redis");
+  assert.equal(redis.port, 6380);
+  assert.equal(redis.database, "2");
+  assert.equal(redis.password, "topsecret");
+  assert.equal(redis.sslMode, "require");
+
+  const sqlite = parseConnectionUri("sqlite:///tmp/demo.db");
+  assert.equal(sqlite.kind, "sqlite");
+  assert.equal(sqlite.database, "/tmp/demo.db");
+
+  assert.throws(() => parseConnectionUri("ftp://example.com/db"));
+
+  const merged = applyParsedUriToForm(
+    {
+      id: "c1",
+      name: "My Existing Name",
+      kind: "mysql",
+      host: "127.0.0.1",
+      database: "",
+      createdAt: "",
+      updatedAt: "",
+    },
+    pg,
+  );
+  assert.equal(merged.name, "My Existing Name");
+  assert.equal(merged.kind, "postgres");
+  assert.equal(merged.sslCaPath, "/etc/ssl/ca.pem");
+});
+
+test("extractSqlTableAliases extracts FROM/JOIN aliases for multi-table autocomplete", () => {
+  const aliases = extractSqlTableAliases(`
+    -- join query
+    SELECT u.id, o.total
+    FROM public.users u
+    LEFT JOIN "orders" AS o ON u.id = o.user_id
+    INNER JOIN \`order_items\` oi ON o.id = oi.order_id
+    WHERE u.status = 'from fake_table f'
+  `);
+  assert.equal(aliases["u"], "users");
+  assert.equal(aliases["users"], "users");
+  assert.equal(aliases["o"], "orders");
+  assert.equal(aliases["oi"], "order_items");
+  assert.equal(aliases["where"], undefined);
+  assert.equal(aliases["f"], undefined);
 });

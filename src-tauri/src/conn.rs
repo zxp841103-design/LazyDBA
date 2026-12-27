@@ -1,6 +1,9 @@
 // M2+M3: 连接测试 —— 对 MySQL / PostgreSQL / SQLite / Redis 做真实连通性检查
 // M3: 当连接启用 SSH 时，先建立隧道，再通过转发端口连接数据库
-use crate::db_connect::{default_port, endpoint_for_cfg, mysql_url, postgres_url, redis_url, ssh_enabled};
+use crate::db_connect::{
+    default_port, endpoint_for_cfg, mysql_connect_options, postgres_connect_options, redis_url,
+    ssh_enabled,
+};
 use crate::error_diag::{diagnose_db_error, diagnose_prefixed_error, ErrorDiagnosis};
 use crate::model::{ConnectionConfig, DbKind};
 use crate::ssh::{build_ssh_auth, SshTunnelManager};
@@ -127,12 +130,14 @@ async fn test_via_ssh(app: &AppHandle, cfg: &ConnectionConfig) -> Result<u16, St
     // 保留数据库原生错误文本，交由 diagnose_db_error(..., via_ssh=true) 精确区分密码错 / 权限不足 / 网络不通 / TLS
     let test_result = match cfg.kind {
         DbKind::MySql | DbKind::MariaDb | DbKind::TiDb | DbKind::OceanBase => {
-            let url = mysql_url(cfg, "127.0.0.1", local_port);
-            test_mysql_via_url(&url).await.map_err(|e| format!("[database] {}", e))
+            test_mysql_at(cfg, "127.0.0.1", local_port)
+                .await
+                .map_err(|e| if e.starts_with('[') { e } else { format!("[database] {}", e) })
         }
         DbKind::Postgres => {
-            let url = postgres_url(cfg, "127.0.0.1", local_port);
-            test_postgres_via_url(&url).await.map_err(|e| format!("[database] {}", e))
+            test_postgres_at(cfg, "127.0.0.1", local_port)
+                .await
+                .map_err(|e| if e.starts_with('[') { e } else { format!("[database] {}", e) })
         }
         DbKind::Redis => {
             match redis_url(cfg, "127.0.0.1", local_port) {
@@ -168,15 +173,15 @@ async fn test_via_ssh(app: &AppHandle, cfg: &ConnectionConfig) -> Result<u16, St
 
 async fn test_mysql(cfg: &ConnectionConfig) -> Result<(), String> {
     let endpoint = endpoint_for_cfg(cfg).await?;
-    let url = mysql_url(cfg, &endpoint.host, endpoint.port);
-    test_mysql_via_url(&url).await
+    test_mysql_at(cfg, &endpoint.host, endpoint.port).await
 }
 
-async fn test_mysql_via_url(url: &str) -> Result<(), String> {
+async fn test_mysql_at(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<(), String> {
+    let connect_opts = mysql_connect_options(cfg, host, port)?;
     let options = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5));
-    tokio::time::timeout(Duration::from_secs(6), options.connect(url))
+    tokio::time::timeout(Duration::from_secs(6), options.connect_with(connect_opts))
         .await
         .map_err(|_| "MySQL 连接超时（6秒）".to_string())?
         .map_err(|e| format!("MySQL 连接失败: {}", e))?;
@@ -185,15 +190,15 @@ async fn test_mysql_via_url(url: &str) -> Result<(), String> {
 
 async fn test_postgres(cfg: &ConnectionConfig) -> Result<(), String> {
     let endpoint = endpoint_for_cfg(cfg).await?;
-    let url = postgres_url(cfg, &endpoint.host, endpoint.port);
-    test_postgres_via_url(&url).await
+    test_postgres_at(cfg, &endpoint.host, endpoint.port).await
 }
 
-async fn test_postgres_via_url(url: &str) -> Result<(), String> {
+async fn test_postgres_at(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<(), String> {
+    let connect_opts = postgres_connect_options(cfg, host, port)?;
     let options = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5));
-    tokio::time::timeout(Duration::from_secs(6), options.connect(url))
+    tokio::time::timeout(Duration::from_secs(6), options.connect_with(connect_opts))
         .await
         .map_err(|_| "PostgreSQL 连接超时（6秒）".to_string())?
         .map_err(|e| format!("PostgreSQL 连接失败: {}", e))?;

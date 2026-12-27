@@ -117,11 +117,13 @@ async fn resolve_ssh_addr(ssh_host: &str, ssh_port: u16) -> Result<SocketAddr, S
 pub enum SshAuthMethod {
     Password(String),
     Key { key_path: String, passphrase: Option<String> },
+    Agent,
 }
 
 /// 从 SshConfig 构造 SshAuthMethod（统一复用，避免各处重复逻辑）
 pub fn build_ssh_auth(ssh_cfg: &crate::model::SshConfig) -> Result<SshAuthMethod, String> {
     match ssh_cfg.auth {
+        Some(crate::model::SshAuth::Agent) => Ok(SshAuthMethod::Agent),
         Some(crate::model::SshAuth::Key) => {
             let key_path = ssh_cfg.key_path.as_ref()
                 .filter(|p| !p.is_empty())
@@ -135,10 +137,170 @@ pub fn build_ssh_auth(ssh_cfg: &crate::model::SshConfig) -> Result<SshAuthMethod
             // 默认使用密码认证（包括 auth=None 或 auth=Password）
             let pw = ssh_cfg.password.as_ref()
                 .filter(|p| !p.is_empty())
-                .ok_or_else(|| "[auth] SSH 密码为空，请填写密码或选择私钥认证".to_string())?;
+                .ok_or_else(|| "[auth] SSH 密码为空，请填写密码或选择私钥 / ssh-agent 认证".to_string())?;
             Ok(SshAuthMethod::Password(pw.clone()))
         }
     }
+}
+
+/// 统一执行 SSH 认证（支持密码、私钥文件与系统 ssh-agent）
+async fn authenticate_ssh_handle(
+    handle: &mut client::Handle<ClientHandler>,
+    ssh_user: &str,
+    ssh_host: &str,
+    ssh_port: u16,
+    auth: &SshAuthMethod,
+) -> Result<(), String> {
+    let ok = match auth {
+        SshAuthMethod::Password(pw) => handle
+            .authenticate_password(ssh_user, pw)
+            .await
+            .map_err(|e| {
+                format!(
+                    "[auth] SSH 认证错误（用户「{}」@ {}:{}）：{}",
+                    ssh_user, ssh_host, ssh_port, e
+                )
+            })?,
+        SshAuthMethod::Key {
+            key_path,
+            passphrase,
+        } => {
+            let data = fs::read_to_string(key_path).map_err(|e| {
+                format!(
+                    "[auth] 私钥文件不存在或无法读取：{}\n原因：{}\n请确认私钥路径正确，且文件存在且有读权限。",
+                    key_path, e
+                )
+            })?;
+
+            let pair_result = if let Some(pw) = passphrase {
+                if pw.is_empty() {
+                    None
+                } else {
+                    Some(russh_keys::decode_secret_key(&data, Some(pw.as_str())))
+                }
+            } else {
+                None
+            };
+
+            let pair = match pair_result {
+                Some(Ok(p)) => p,
+                Some(Err(e)) if e.to_string().contains("passphrase") => {
+                    return Err("[auth] 私钥 passphrase 错误。请检查 passphrase 是否正确。".to_string());
+                }
+                Some(Err(e)) => {
+                    return Err(format!(
+                        "[auth] 私钥格式解析失败（{}）：{}\n支持的格式：OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY-----）、PEM（-----BEGIN RSA PRIVATE KEY-----）。请确认文件是私钥而非公钥或证书。",
+                        key_path, e
+                    ));
+                }
+                None => match russh_keys::decode_secret_key(&data, None) {
+                    Ok(p) => p,
+                    Err(e)
+                        if e.to_string().contains("passphrase")
+                            || e.to_string().contains("encrypted") =>
+                    {
+                        return Err(
+                            "[auth] 私钥有 passphrase 保护，但未填写。请在 SSH 配置中填写 passphrase。"
+                                .to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "[auth] 私钥格式解析失败（{}）：{}\n支持的格式：OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY-----）、PEM（-----BEGIN RSA PRIVATE KEY-----）。请确认文件是私钥而非公钥或证书。",
+                            key_path, e
+                        ));
+                    }
+                },
+            };
+
+            handle
+                .authenticate_publickey(ssh_user, Arc::new(pair))
+                .await
+                .map_err(|e| {
+                    format!(
+                        "[auth] SSH 认证错误（用户「{}」@ {}:{}）：{}",
+                        ssh_user, ssh_host, ssh_port, e
+                    )
+                })?
+        }
+        SshAuthMethod::Agent => {
+            #[cfg(unix)]
+            {
+                let mut agent = russh_keys::agent::client::AgentClient::connect_env()
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "[auth] 无法连接本机 ssh-agent（{}）。请确认 SSH_AUTH_SOCK 已设置且 ssh-agent 正在运行（可执行 `ssh-add -l` 检查）。",
+                            e
+                        )
+                    })?;
+                let keys = agent.request_identities().await.map_err(|e| {
+                    format!(
+                        "[auth] 读取 ssh-agent 密钥列表失败（{}）。请先执行 `ssh-add` 加载私钥。",
+                        e
+                    )
+                })?;
+                if keys.is_empty() {
+                    return Err(
+                        "[auth] ssh-agent 中当前没有任何已加载的密钥。请先在终端执行 `ssh-add ~/.ssh/id_ed25519` 后重试。"
+                            .to_string(),
+                    );
+                }
+
+                let mut authed = false;
+                let mut last_err: Option<String> = None;
+                for key in keys {
+                    let (returned_agent, res) =
+                        handle.authenticate_future(ssh_user, key, agent).await;
+                    agent = returned_agent;
+                    match res {
+                        Ok(true) => {
+                            authed = true;
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            last_err = Some(e.to_string());
+                        }
+                    }
+                }
+                if !authed {
+                    if let Some(err) = last_err {
+                        return Err(format!(
+                            "[auth] ssh-agent 认证失败（用户「{}」@ {}:{}）：{}",
+                            ssh_user, ssh_host, ssh_port, err
+                        ));
+                    }
+                }
+                authed
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(
+                    "[auth] 当前 Windows 平台暂未启用原生 OpenSSH Agent 管道认证，请切换为「私钥文件」认证方式。"
+                        .to_string(),
+                );
+            }
+        }
+    };
+
+    if !ok {
+        let detail = match auth {
+            SshAuthMethod::Password(_) => "密码错误（请确认密码无误，注意区分大小写）",
+            SshAuthMethod::Key { .. } => {
+                "公钥未获授权（服务器上没有对应的公钥）。请将公钥添加到服务器 ~/.ssh/authorized_keys，并确认私钥与该服务器对应。"
+            }
+            SshAuthMethod::Agent => {
+                "ssh-agent 中已加载的公钥均未被目标服务器接受。请确认已通过 `ssh-add` 加载对应密钥，且公钥已写入服务器 ~/.ssh/authorized_keys。"
+            }
+        };
+        return Err(format!(
+            "[auth] SSH 认证失败（用户「{}」@ {}:{}）：{}",
+            ssh_user, ssh_host, ssh_port, detail
+        ));
+    }
+
+    Ok(())
 }
 
 /// SSH 隧道（暴露给外部）
@@ -256,74 +418,7 @@ impl SshTunnelManager {
         };
 
         // ── 阶段3：SSH 认证 ──────────────────────────────────────────────────
-        let auth_result = match &auth {
-            SshAuthMethod::Password(pw) => {
-                handle.authenticate_password(ssh_user, pw).await
-            }
-            SshAuthMethod::Key { key_path, passphrase } => {
-                let data = fs::read_to_string(key_path)
-                    .map_err(|e| format!(
-                        "[auth] 私钥文件不存在或无法读取：{}\n原因：{}\n请确认私钥路径正确，且文件存在且有读权限。", key_path, e
-                    ))?;
-
-                let pair_result = if let Some(pw) = passphrase {
-                    if pw.is_empty() {
-                        None
-                    } else {
-                        Some(russh_keys::decode_secret_key(&data, Some(pw.as_str())))
-                    }
-                } else {
-                    None
-                };
-
-                let pair = match pair_result {
-                    Some(Ok(p)) => p,
-                    Some(Err(e)) if e.to_string().contains("passphrase") => {
-                        return Err("[auth] 私钥 passphrase 错误。请检查 passphrase 是否正确。".to_string());
-                    }
-                    Some(Err(e)) => {
-                        return Err(format!(
-                            "[auth] 私钥格式解析失败（{}）：{}\n支持的格式：OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY-----）、PEM（-----BEGIN RSA PRIVATE KEY-----）。请确认文件是私钥而非公钥或证书。",
-                            key_path, e
-                        ));
-                    }
-                    None => {
-                        // 先尝试无 passphrase 解密，如果失败再提示需要 passphrase
-                        match russh_keys::decode_secret_key(&data, None) {
-                            Ok(p) => p,
-                            Err(e) if e.to_string().contains("passphrase")
-                                || e.to_string().contains("encrypted") => {
-                                return Err("[auth] 私钥有 passphrase 保护，但未填写。请在 SSH 配置中填写 passphrase。".to_string());
-                            }
-                            Err(e) => {
-                                return Err(format!(
-                                    "[auth] 私钥格式解析失败（{}）：{}\n支持的格式：OpenSSH 私钥（-----BEGIN OPENSSH PRIVATE KEY-----）、PEM（-----BEGIN RSA PRIVATE KEY-----）。请确认文件是私钥而非公钥或证书。",
-                                    key_path, e
-                                ));
-                            }
-                        }
-                    }
-                };
-
-                handle.authenticate_publickey(ssh_user, Arc::new(pair)).await
-            }
-        };
-
-        let ok = auth_result.map_err(|e| {
-            format!("[auth] SSH 认证错误（用户「{}」@ {}:{}）：{}", ssh_user, ssh_host, ssh_port, e)
-        })?;
-
-        if !ok {
-            let detail = match &auth {
-                SshAuthMethod::Password(_) => {
-                    "密码错误（请确认密码无误，注意区分大小写）"
-                }
-                SshAuthMethod::Key { .. } => {
-                    "公钥未获授权（服务器上没有对应的公钥）。请将公钥添加到服务器 ~/.ssh/authorized_keys，并确认私钥与该服务器对应。"
-                }
-            };
-            return Err(format!("[auth] SSH 认证失败（用户「{}」@ {}:{}）：{}", ssh_user, ssh_host, ssh_port, detail));
-        }
+        authenticate_ssh_handle(&mut handle, ssh_user, ssh_host, ssh_port, &auth).await?;
 
         // ── 阶段4：端口转发 + 数据库连接测试 ─────────────────────────────────
         let handle = Arc::new(handle);
@@ -517,57 +612,7 @@ impl SshTunnelManager {
         };
 
         // 阶段3：认证
-        let ok = match &auth {
-            SshAuthMethod::Password(pw) => {
-                handle.authenticate_password(ssh_user, pw).await
-            }
-            SshAuthMethod::Key { key_path, passphrase } => {
-                let data = fs::read_to_string(key_path)
-                    .map_err(|e| format!(
-                        "[auth] 私钥文件不存在或无法读取：{}\n原因：{}\n请确认私钥路径正确。", key_path, e
-                    ))?;
-
-                let pair = match passphrase.as_ref() {
-                    Some(pw) if !pw.is_empty() => {
-                        match russh_keys::decode_secret_key(&data, Some(pw.as_str())) {
-                            Ok(p) => p,
-                            Err(e) if e.to_string().contains("passphrase") => {
-                                return Err("[auth] 私钥 passphrase 错误。".to_string());
-                            }
-                            Err(e) => {
-                                return Err(format!("[auth] 私钥格式解析失败（{}）：{}\n支持的格式：OpenSSH 私钥、PEM。", key_path, e));
-                            }
-                        }
-                    }
-                    _ => {
-                        match russh_keys::decode_secret_key(&data, None) {
-                            Ok(p) => p,
-                            Err(e) if e.to_string().contains("passphrase")
-                                || e.to_string().contains("encrypted") => {
-                                return Err("[auth] 私钥有 passphrase 保护，但未填写。请在 SSH 配置中填写 passphrase。".to_string());
-                            }
-                            Err(e) => {
-                                return Err(format!("[auth] 私钥格式解析失败（{}）：{}\n支持的格式：OpenSSH 私钥、PEM。", key_path, e));
-                            }
-                        }
-                    }
-                };
-
-                handle.authenticate_publickey(ssh_user, Arc::new(pair)).await
-            }
-        };
-
-        let ok = ok.map_err(|e| {
-            format!("[auth] SSH 认证错误（用户「{}」@ {}:{}）：{}", ssh_user, ssh_host, ssh_port, e)
-        })?;
-
-        if !ok {
-            let detail = match &auth {
-                SshAuthMethod::Password(_) => "密码错误",
-                SshAuthMethod::Key { .. } => "公钥未获授权。请将公钥添加到服务器 ~/.ssh/authorized_keys。",
-            };
-            return Err(format!("[auth] SSH 认证失败（用户「{}」@ {}:{}）：{}", ssh_user, ssh_host, ssh_port, detail));
-        }
+        authenticate_ssh_handle(&mut handle, ssh_user, ssh_host, ssh_port, &auth).await?;
 
         let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "zh-CN").await;
         Ok(())
@@ -707,5 +752,19 @@ mod tests {
         assert!(err.contains("指纹不匹配"));
         assert!(err.contains("SHA256:aaa"));
         assert!(err.contains("SHA256:bbb"));
+    }
+
+    #[test]
+    fn build_ssh_auth_supports_agent_mode() {
+        let cfg = crate::model::SshConfig {
+            enabled: true,
+            host: "bastion.example.com".into(),
+            port: 22,
+            user: "ops".into(),
+            auth: Some(crate::model::SshAuth::Agent),
+            password: None,
+            key_path: None,
+        };
+        assert!(matches!(build_ssh_auth(&cfg), Ok(SshAuthMethod::Agent)));
     }
 }

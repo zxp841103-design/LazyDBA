@@ -1,6 +1,7 @@
 // SQL 查询结果网格（对标 Navicat 查询结果视图：结果内搜索、单元格详情/JSON 查看、导出 CSV/JSON/INSERT、右键复制）
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Code2,
@@ -41,12 +42,20 @@ export default function QueryResultGrid({
   onNotice,
 }: QueryResultGridProps) {
   const { tr, locale } = useLocale();
+  const [activeSetIdx, setActiveSetIdx] = useState(0);
   const [filter, setFilter] = useState("");
   const [inspectCell, setInspectCell] = useState<{ title: string; value: unknown } | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; row: Record<string, unknown>; col: string } | null>(null);
   const [copiedFlag, setCopiedFlag] = useState(false);
 
+  const resultSets = useMemo(
+    () => (result.resultSets && result.resultSets.length > 1 ? result.resultSets : null),
+    [result],
+  );
+  const activeResult = resultSets ? resultSets[Math.min(activeSetIdx, resultSets.length - 1)] : result;
+
   useEffect(() => {
+    setActiveSetIdx(0);
     setFilter("");
     setCtx(null);
   }, [result]);
@@ -64,11 +73,11 @@ export default function QueryResultGrid({
 
   const filteredRows = useMemo(() => {
     const kw = filter.trim().toLowerCase();
-    if (!kw) return result.rows;
-    return result.rows.filter((row) =>
-      result.columns.some((col) => formatCell(row[col]).toLowerCase().includes(kw)),
+    if (!kw) return activeResult.rows;
+    return activeResult.rows.filter((row) =>
+      activeResult.columns.some((col) => formatCell(row[col]).toLowerCase().includes(kw)),
     );
-  }, [result, filter]);
+  }, [activeResult, filter]);
 
   async function copyText(text: string, label: string) {
     try {
@@ -83,7 +92,7 @@ export default function QueryResultGrid({
     try {
       const base = defaultTableName || "query_result";
       if (format === "csv") {
-        const csv = rowsToCsvText(result.columns, filteredRows);
+        const csv = rowsToCsvText(activeResult.columns, filteredRows);
         const saved = await saveTextFile(`${base}.csv`, tr("CSV 文件", "CSV File"), ["csv"], csv);
         if (saved) {
           onNotice?.(
@@ -105,7 +114,7 @@ export default function QueryResultGrid({
           );
         }
       } else {
-        const sql = rowsToInsertSql(kind, base, result.columns, filteredRows);
+        const sql = rowsToInsertSql(kind, base, activeResult.columns, filteredRows);
         const saved = await saveTextFile(`${base}-insert.sql`, tr("SQL 脚本", "SQL Script"), ["sql"], sql);
         if (saved) {
           onNotice?.(
@@ -123,15 +132,48 @@ export default function QueryResultGrid({
 
   return (
     <div className="sql-result">
+      {resultSets && (
+        <div className="result-set-tabs" role="tablist">
+          {resultSets.map((rs, idx) => (
+            <button
+              key={idx}
+              role="tab"
+              aria-selected={idx === activeSetIdx}
+              className={`result-set-tab ${idx === activeSetIdx ? "active" : ""}`}
+              title={rs.statement || undefined}
+              onClick={() => {
+                setActiveSetIdx(idx);
+                setFilter("");
+              }}
+            >
+              <span>{locale === "en" ? `Result ${idx + 1}` : `结果 ${idx + 1}`}</span>
+              <span className="tab-badge">{rs.rowCount}</span>
+              {rs.truncated && <AlertTriangle size={11} className="text-warn" />}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {activeResult.truncated && (
+        <div className="result-truncated-banner">
+          <AlertTriangle size={13} />
+          <span>
+            {locale === "en"
+              ? `Result truncated at ${(activeResult.maxRows ?? activeResult.rowCount).toLocaleString()} rows to protect memory. Add a LIMIT clause or raise the row cap in the toolbar.`
+              : `为防止大结果集占满内存，本次结果已在 ${(activeResult.maxRows ?? activeResult.rowCount).toLocaleString()} 行处安全截断。可添加 LIMIT 或调高上方「行数上限」。`}
+          </span>
+        </div>
+      )}
+
       <div className="sql-result-meta">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <CheckCircle2 size={13} />
           {locale === "en"
-            ? `${result.rowCount.toLocaleString()} ${result.rowCount === 1 ? "row" : "rows"}${filter.trim() ? ` (${filteredRows.length.toLocaleString()} shown)` : ""}, ${result.durationMs} ms`
-            : `${result.rowCount.toLocaleString()} 行${filter.trim() ? `（筛选显示 ${filteredRows.length.toLocaleString()} 行）` : ""}，耗时 ${result.durationMs} ms`}
+            ? `${activeResult.rowCount.toLocaleString()} ${activeResult.rowCount === 1 ? "row" : "rows"}${filter.trim() ? ` (${filteredRows.length.toLocaleString()} shown)` : ""}, ${activeResult.durationMs} ms`
+            : `${activeResult.rowCount.toLocaleString()} 行${filter.trim() ? `（筛选显示 ${filteredRows.length.toLocaleString()} 行）` : ""}，耗时 ${activeResult.durationMs} ms`}
         </span>
 
-        {result.rows.length > 0 && (
+        {activeResult.rows.length > 0 && (
           <div className="sql-result-actions">
             <div className="result-search-box">
               <Search size={12} />
@@ -176,13 +218,13 @@ export default function QueryResultGrid({
         )}
       </div>
 
-      {result.rows.length > 0 && (
+      {activeResult.rows.length > 0 && (
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
                 <th className="row-num-th">#</th>
-                {result.columns.map((c) => (
+                {activeResult.columns.map((c) => (
                   <th key={c}>{c}</th>
                 ))}
               </tr>
@@ -191,7 +233,7 @@ export default function QueryResultGrid({
               {filteredRows.map((row, i) => (
                 <tr key={i}>
                   <td className="row-num-td mono">{i + 1}</td>
-                  {result.columns.map((c) => {
+                  {activeResult.columns.map((c) => {
                     const raw = row[c];
                     const isNull = raw === null || raw === undefined;
                     const text = formatCell(raw);
@@ -268,7 +310,7 @@ export default function QueryResultGrid({
             <button
               onClick={() => {
                 void copyText(
-                  rowsToInsertSql(kind, defaultTableName || "table_name", result.columns, [ctx.row]),
+                  rowsToInsertSql(kind, defaultTableName || "table_name", activeResult.columns, [ctx.row]),
                   "INSERT SQL",
                 );
                 setCtx(null);
@@ -280,7 +322,7 @@ export default function QueryResultGrid({
           )}
           <button
             onClick={() => {
-              void copyText(rowsToCsvText(result.columns, [ctx.row]), tr("该行 CSV", "row CSV"));
+              void copyText(rowsToCsvText(activeResult.columns, [ctx.row]), tr("该行 CSV", "row CSV"));
               setCtx(null);
             }}
           >

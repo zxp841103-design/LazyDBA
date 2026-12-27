@@ -316,6 +316,9 @@ fn map_to_config(raw: NavicatRaw) -> Option<ConnectionConfig> {
             password: None,
             ssl: None,
             ssl_mode: None,
+            ssl_ca_path: None,
+            ssl_cert_path: None,
+            ssl_key_path: None,
             ssh: None,
             env: None,
             read_only: Some(false),
@@ -397,6 +400,7 @@ fn map_to_config(raw: NavicatRaw) -> Option<ConnectionConfig> {
         let effective_ssh_secret = match auth {
             SshAuth::Key => ssh_passphrase.or(ssh_pwd),
             SshAuth::Password => ssh_pwd,
+            SshAuth::Agent => None,
         };
         Some(SshConfig {
             enabled: ssh_enabled || has_ssh_host,
@@ -433,6 +437,9 @@ fn map_to_config(raw: NavicatRaw) -> Option<ConnectionConfig> {
                 "disable".to_string()
             }
         }),
+        ssl_ca_path: None,
+        ssl_cert_path: None,
+        ssl_key_path: None,
         ssh,
         env: None,
         read_only: Some(false),

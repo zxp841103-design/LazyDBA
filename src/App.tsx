@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArrowLeftRight,
   Bookmark,
@@ -22,6 +23,7 @@ import {
   FolderPlus,
   GitBranch,
   Hash,
+  Link2,
   ListChecks,
   Loader2,
   MinusCircle,
@@ -33,6 +35,7 @@ import {
   Save,
   Search,
   Server,
+  Shield,
   Sparkles,
   SquareTerminal,
   Table,
@@ -93,6 +96,8 @@ import RedisKeyTree from "./components/RedisKeyTree";
 import CommandPalette from "./components/CommandPalette";
 import SqlLogView, { auditBucketKey, type SqlLogEntry } from "./components/SqlLogView";
 import { SyncPreviewModal, type SyncPreviewState } from "./components/SyncPreviewModal";
+import ProcessListModal from "./components/ProcessListModal";
+import { applyParsedUriToForm, parseConnectionUri } from "./utils/connectionUri";
 import { buildExplainSql, formatSql, quoteIdent } from "./utils/sqlFormat";
 import {
   cleanErr,
@@ -315,6 +320,19 @@ export default function App() {
   const [activeQueryId, setActiveQueryId] = useState<string | null>(null);
   const [selectedSql, setSelectedSql] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [processListOpen, setProcessListOpen] = useState(false);
+  const [uriInput, setUriInput] = useState("");
+  const [queryMaxRows, setQueryMaxRows] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("lazydba-query-max-rows"));
+      if (Number.isFinite(saved) && saved >= 100 && saved <= 100000) return saved;
+    } catch {
+      // ignore
+    }
+    return 5000;
+  });
+  /** 当前库各表列名缓存（key: `${connId}::${database}` -> `{ tableName: columns[] }`），供 CodeMirror 6 别名补全 */
+  const [schemaColumnsCache, setSchemaColumnsCache] = useState<Record<string, Record<string, string[]>>>({});
   const [redisTreeMode, setRedisTreeMode] = useState(true);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     try {
@@ -700,6 +718,44 @@ export default function App() {
     }
   }
 
+  async function pickTlsCertFile(field: "sslCaPath" | "sslCertPath" | "sslKeyPath") {
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        multiple: false,
+        filters: [
+          { name: tr("证书 / 密钥文件", "Certificate / Key Files"), extensions: ["pem", "crt", "cer", "key", "ca"] },
+        ],
+      });
+      if (typeof selected === "string" && selected) {
+        updateForm(field, selected);
+      }
+    } catch {
+      // ignore in browser mode
+    }
+  }
+
+  function handleApplyUri() {
+    if (!form || !uriInput.trim()) return;
+    try {
+      const parsed = parseConnectionUri(uriInput);
+      setForm((prev) => (prev ? applyParsedUriToForm(prev, parsed) : prev));
+      setUriInput("");
+      setNotice({
+        kind: "info",
+        text: tr(
+          `已从 URI 解析 ${DB_KIND_META[parsed.kind].label} 连接参数（${parsed.host || parsed.database}）`,
+          `Parsed ${DB_KIND_META[parsed.kind].label} settings from URI (${parsed.host || parsed.database})`,
+        ),
+      });
+    } catch (e) {
+      setNotice({
+        kind: "error",
+        text: cleanErr(e),
+      });
+    }
+  }
+
   async function handleSave() {
     if (!form) return;
     setBusy(true);
@@ -716,6 +772,9 @@ export default function App() {
         password: form.password ?? "",
         ssl: sslMode !== "disable",
         sslMode,
+        sslCaPath: localFile ? undefined : form.sslCaPath?.trim() || undefined,
+        sslCertPath: localFile ? undefined : form.sslCertPath?.trim() || undefined,
+        sslKeyPath: localFile ? undefined : form.sslKeyPath?.trim() || undefined,
         ssh: !localFile && form.ssh?.enabled
           ? {
               ...form.ssh,
@@ -1430,6 +1489,27 @@ export default function App() {
       if (workspaceRequests.current[tabId] !== request) return;
       setOpenTabs((previous) => previous.map((tab) => tab.id === tabId ? { ...tab, tableList: tables, tablesLoading: false } : tab));
       logSql(cfg, "-- 加载当前数据库的表/对象", true, Date.now() - started);
+      // 后台静默预热当前库表列缓存，支撑 CodeMirror 6 多表 JOIN 别名自动补全
+      if (supportsRelationalEdit(cfg.kind) && tables.length > 0 && tables.length <= 200) {
+        const cacheKey = `${cfg.id}::${cfg.database}`;
+        void backend
+          .dbSchemaEr(cfg)
+          .then((details) => {
+            const map: Record<string, string[]> = {};
+            for (const d of details) {
+              const colNames = d.columns.map((c) => c.name);
+              map[d.table.name] = colNames;
+              const base = tableBaseName(d.table.name);
+              if (base !== d.table.name && !map[base]) {
+                map[base] = colNames;
+              }
+            }
+            setSchemaColumnsCache((prev) => ({ ...prev, [cacheKey]: { ...(prev[cacheKey] ?? {}), ...map } }));
+          })
+          .catch(() => {
+            // ignore background autocomplete warmup failure
+          });
+      }
     } catch (issue) {
       if (workspaceRequests.current[tabId] !== request) return;
       setOpenTabs((previous) => previous.map((tab) => tab.id === tabId ? { ...tab, tablesLoading: false, objectError: cleanErr(issue) } : tab));
@@ -1841,7 +1921,7 @@ export default function App() {
     setNotice(null);
     const t0 = Date.now();
     try {
-      const r = await backend.dbExecute(tab.cfg, sqlText, queryId, 60);
+      const r = await backend.dbExecute(tab.cfg, sqlText, queryId, 60, queryMaxRows);
       setOpenTabs((prev) =>
         prev.map((t) => {
           if (t.id !== tabId || t.cfg.database !== tab.cfg.database) return t;
@@ -2791,9 +2871,36 @@ export default function App() {
                         {tr("密码只保存在本机加密存储中，导出 JSON 时会自动脱敏。", "Passwords are encrypted locally and automatically masked on export.")}
                       </p>
                     </div>
-                    <button className="btn" onClick={() => setForm(null)}>
+                    <button className="btn" onClick={() => { setForm(null); setUriInput(""); }}>
                       <X size={15} />
                       {t(locale, "cancel")}
+                    </button>
+                  </div>
+
+                  {/* 一键粘贴连接字符串（URI）自动解析填充 */}
+                  <div className="uri-import-bar">
+                    <Link2 size={14} className="muted" />
+                    <input
+                      value={uriInput}
+                      onChange={(e) => setUriInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleApplyUri();
+                        }
+                      }}
+                      placeholder={tr(
+                        "粘贴连接 URI 一键填充（如 postgres://user:pass@host:5432/db?sslmode=require 或 mysql://...）",
+                        "Paste connection URI to auto-fill (e.g. postgres://user:pass@host:5432/db?sslmode=require)",
+                      )}
+                    />
+                    <button
+                      type="button"
+                      className="btn xs"
+                      disabled={!uriInput.trim()}
+                      onClick={handleApplyUri}
+                    >
+                      {tr("解析填充", "Parse URI")}
                     </button>
                   </div>
 
@@ -2952,6 +3059,58 @@ export default function App() {
                             <option value="verify-full">{tr("严格校验证书与主机名 (verify-full)", "Verify Full Hostname (verify-full)")}</option>
                           </select>
                         </label>
+                        {effectiveSslMode(form) !== "disable" && (isMysqlCompatible(form.kind) || form.kind === "postgres") && (
+                          <div className="tls-certs-box span-2">
+                            <div className="tls-certs-title">
+                              <Shield size={13} />
+                              <span>{tr("自定义 CA / 客户端 mTLS 证书（可选，PEM 格式）", "Custom CA & Client mTLS Certificates (Optional, PEM)")}</span>
+                            </div>
+                            <div className="form-grid">
+                              <label className="field span-2">
+                                {tr("CA 根证书路径", "CA Root Certificate Path")}
+                                <div className="input-with-btn">
+                                  <input
+                                    value={form.sslCaPath ?? ""}
+                                    onChange={(e) => updateForm("sslCaPath", e.target.value || undefined)}
+                                    placeholder="/path/to/ca-cert.pem"
+                                  />
+                                  <button type="button" className="btn xs" onClick={() => void pickTlsCertFile("sslCaPath")}>
+                                    <FolderOpen size={13} />
+                                    {tr("浏览", "Browse")}
+                                  </button>
+                                </div>
+                              </label>
+                              <label className="field">
+                                {tr("客户端证书（mTLS）", "Client Certificate (mTLS)")}
+                                <div className="input-with-btn">
+                                  <input
+                                    value={form.sslCertPath ?? ""}
+                                    onChange={(e) => updateForm("sslCertPath", e.target.value || undefined)}
+                                    placeholder="/path/to/client-cert.pem"
+                                  />
+                                  <button type="button" className="btn xs" onClick={() => void pickTlsCertFile("sslCertPath")}>
+                                    <FolderOpen size={13} />
+                                    {tr("浏览", "Browse")}
+                                  </button>
+                                </div>
+                              </label>
+                              <label className="field">
+                                {tr("客户端私钥（mTLS）", "Client Private Key (mTLS)")}
+                                <div className="input-with-btn">
+                                  <input
+                                    value={form.sslKeyPath ?? ""}
+                                    onChange={(e) => updateForm("sslKeyPath", e.target.value || undefined)}
+                                    placeholder="/path/to/client-key.pem"
+                                  />
+                                  <button type="button" className="btn xs" onClick={() => void pickTlsCertFile("sslKeyPath")}>
+                                    <FolderOpen size={13} />
+                                    {tr("浏览", "Browse")}
+                                  </button>
+                                </div>
+                              </label>
+                            </div>
+                          </div>
+                        )}
                       </>
                     )}
                     <label className="field">
@@ -3047,15 +3206,25 @@ export default function App() {
                             onChange={(e) =>
                               updateSsh(
                                 "auth",
-                                e.target.value as "password" | "key",
+                                e.target.value as "password" | "key" | "agent",
                               )
                             }
                           >
                             <option value="password">{tr("密码", "Password")}</option>
                             <option value="key">{tr("私钥", "Private Key")}</option>
+                            <option value="agent">{tr("SSH Agent（本机代理）", "SSH Agent (SSH_AUTH_SOCK)")}</option>
                           </select>
                         </label>
-                        {form.ssh.auth === "key" ? (
+                        {form.ssh.auth === "agent" ? (
+                          <div className="field span-2">
+                            <div className="ssh-agent-hint">
+                              {tr(
+                                "将自动通过本机 ssh-agent（SSH_AUTH_SOCK）读取已加载的密钥进行免密认证（请先确认终端已运行 ssh-add -l）。",
+                                "Authenticates automatically via local ssh-agent (SSH_AUTH_SOCK). Ensure your keys are loaded with `ssh-add -l`.",
+                              )}
+                            </div>
+                          </div>
+                        ) : form.ssh.auth === "key" ? (
                           <label className="field span-2">
                             {tr("私钥路径", "Private Key Path")}
                             <div className="input-with-btn">
@@ -3444,6 +3613,17 @@ export default function App() {
                           {t(locale, "erDiagram")}
                         </button>
                       )}
+                      {(isMysqlCompatible(activeKind) || activeKind === "postgres") && (
+                        <button
+                          className="btn"
+                          onClick={() => setProcessListOpen(true)}
+                          disabled={busy || workspaceLoading}
+                          title={tr("查看实时服务器会话 / 慢查询并支持一键 Kill", "Monitor active server sessions & cancel/kill slow queries")}
+                        >
+                          <Activity size={14} />
+                          {tr("活动会话", "Activity")}
+                        </button>
+                      )}
                       {supportsRelationalEdit(activeKind) && (
                         <>
                           <span className="topbar-sep" />
@@ -3637,6 +3817,29 @@ export default function App() {
                           {t(locale, "runSelected")}
                         </button>
                       )}
+                      {activeKind !== "redis" && (
+                        <label className="sql-rowcap-select" title={tr("单次查询最大返回行数保护，避免大结果集卡顿", "Max rows returned per query to protect memory")}>
+                          <span>{tr("上限", "Cap")}</span>
+                          <select
+                            value={queryMaxRows}
+                            onChange={(e) => {
+                              const next = Number(e.target.value) || 5000;
+                              setQueryMaxRows(next);
+                              try {
+                                localStorage.setItem("lazydba-query-max-rows", String(next));
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                          >
+                            <option value={500}>500</option>
+                            <option value={2000}>2,000</option>
+                            <option value={5000}>5,000</option>
+                            <option value={20000}>20,000</option>
+                            <option value={50000}>50,000</option>
+                          </select>
+                        </label>
+                      )}
                       <button
                         className="btn primary"
                         onClick={() => void runSqlInTab(activeTab!.id)}
@@ -3664,6 +3867,19 @@ export default function App() {
                       kind={activeKind}
                       tables={activeKind === "redis" ? [] : (activeTab?.tableList ?? []).map((t) => t.name)}
                       columns={activeTab?.tableDetail?.columns.map((c) => c.name) ?? []}
+                      tableSchemas={
+                        activeTab
+                          ? {
+                              ...(schemaColumnsCache[`${activeTab.id}::${activeTab.cfg.database}`] ?? {}),
+                              ...(activeTab.activeTable && activeTab.tableDetail
+                                ? {
+                                    [activeTab.activeTable]: activeTab.tableDetail.columns.map((c) => c.name),
+                                    [tableBaseName(activeTab.activeTable)]: activeTab.tableDetail.columns.map((c) => c.name),
+                                  }
+                                : {}),
+                            }
+                          : {}
+                      }
                       locale={locale}
                     />
 
@@ -5233,6 +5449,15 @@ export default function App() {
             </div>
           );
         })()}
+
+      {/* 实时服务器活动会话监控弹窗 */}
+      {processListOpen && activeTab && (
+        <ProcessListModal
+          cfg={activeTab.cfg}
+          onClose={() => setProcessListOpen(false)}
+          onNotice={(kind, text) => setNotice({ kind, text })}
+        />
+      )}
     </div>
   );
 }

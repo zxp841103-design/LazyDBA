@@ -59,7 +59,7 @@ impl PoolManager {
             })
             .unwrap_or_default();
         let raw = format!(
-            "{:?}|{}|{:?}|{}|{}|{}|{:?}|{}|{}",
+            "{:?}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}",
             cfg.kind,
             cfg.host.trim(),
             cfg.port,
@@ -68,6 +68,9 @@ impl PoolManager {
             cfg.password.as_deref().unwrap_or(""),
             cfg.ssl,
             cfg.effective_ssl_mode(),
+            cfg.ssl_ca_path.as_deref().unwrap_or(""),
+            cfg.ssl_cert_path.as_deref().unwrap_or(""),
+            cfg.ssl_key_path.as_deref().unwrap_or(""),
             ssh_part
         );
         hex::encode(digest(&SHA256, raw.as_bytes()).as_ref())
@@ -171,10 +174,28 @@ impl PoolManager {
     }
 }
 
-/// 活跃查询取消管理器（按前端传入的 queryId 管理取消信号）
+/// 服务端真实查询取消目标（用于向数据库发送 KILL QUERY / pg_cancel_backend / sqlite interrupt）
+pub enum ServerCancelTarget {
+    MySql {
+        pool: sqlx::MySqlPool,
+        conn_id: u64,
+    },
+    Postgres {
+        pool: sqlx::PgPool,
+        pid: i32,
+    },
+    Sqlite(rusqlite::InterruptHandle),
+}
+
+struct ActiveQueryEntry {
+    tx: Option<oneshot::Sender<()>>,
+    target: Option<ServerCancelTarget>,
+}
+
+/// 活跃查询取消管理器（按前端传入的 queryId 管理取消信号与服务端真实中断）
 #[derive(Default)]
 pub struct QueryManager {
-    active: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    active: Mutex<HashMap<String, ActiveQueryEntry>>,
 }
 
 impl QueryManager {
@@ -185,26 +206,75 @@ impl QueryManager {
     pub async fn register(&self, query_id: &str) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
         let mut map = self.active.lock().await;
-        map.insert(query_id.to_string(), tx);
+        map.insert(
+            query_id.to_string(),
+            ActiveQueryEntry {
+                tx: Some(tx),
+                target: None,
+            },
+        );
         rx
     }
 
+    pub async fn set_server_target(&self, query_id: &str, target: ServerCancelTarget) {
+        let mut map = self.active.lock().await;
+        if let Some(entry) = map.get_mut(query_id) {
+            entry.target = Some(target);
+        }
+    }
+
     pub async fn cancel(&self, query_id: &str) -> bool {
-        let tx = {
+        let entry = {
             let mut map = self.active.lock().await;
             map.remove(query_id)
         };
-        if let Some(tx) = tx {
-            let _ = tx.send(());
+        if let Some(mut entry) = entry {
+            if let Some(target) = entry.target.take() {
+                send_server_cancel(target).await;
+            }
+            if let Some(tx) = entry.tx.take() {
+                let _ = tx.send(());
+            }
             true
         } else {
             false
         }
     }
 
+    pub async fn take_server_target(&self, query_id: &str) -> Option<ServerCancelTarget> {
+        let mut map = self.active.lock().await;
+        map.get_mut(query_id).and_then(|e| e.target.take())
+    }
+
     pub async fn finish(&self, query_id: &str) {
         let mut map = self.active.lock().await;
         map.remove(query_id);
+    }
+}
+
+/// 向数据库服务端下发真实的查询取消指令（不影响其他连接，带超时保护）
+pub async fn send_server_cancel(target: ServerCancelTarget) {
+    match target {
+        ServerCancelTarget::MySql { pool, conn_id } => {
+            let sql = format!("KILL QUERY {}", conn_id);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                sqlx::query(&sql).execute(&pool),
+            )
+            .await;
+        }
+        ServerCancelTarget::Postgres { pool, pid } => {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                sqlx::query("SELECT pg_cancel_backend($1)")
+                    .bind(pid)
+                    .execute(&pool),
+            )
+            .await;
+        }
+        ServerCancelTarget::Sqlite(handle) => {
+            handle.interrupt();
+        }
     }
 }
 
@@ -273,17 +343,81 @@ pub async fn endpoint_for_cfg(cfg: &ConnectionConfig) -> Result<DbEndpoint, Stri
     }
 }
 
+fn validate_tls_file(label: &str, path: &str) -> Result<(), String> {
+    let p = std::path::Path::new(path);
+    if !p.exists() || !p.is_file() {
+        return Err(format!(
+            "[db_tls] {label}文件不存在或不可读：{path}"
+        ));
+    }
+    Ok(())
+}
+
+fn non_empty_trimmed(opt: &Option<String>) -> Option<&str> {
+    opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+pub fn mysql_connect_options(
+    cfg: &ConnectionConfig,
+    host: &str,
+    port: u16,
+) -> Result<sqlx::mysql::MySqlConnectOptions, String> {
+    let url = mysql_url(cfg, host, port);
+    let mut opts: sqlx::mysql::MySqlConnectOptions = url
+        .parse()
+        .map_err(|e| format!("[database] 解析 MySQL 连接参数失败: {e}"))?;
+
+    if let Some(ca) = non_empty_trimmed(&cfg.ssl_ca_path) {
+        validate_tls_file("CA 根证书", ca)?;
+        opts = opts.ssl_ca(ca);
+    }
+    if let Some(cert) = non_empty_trimmed(&cfg.ssl_cert_path) {
+        validate_tls_file("客户端证书", cert)?;
+        opts = opts.ssl_client_cert(cert);
+    }
+    if let Some(key) = non_empty_trimmed(&cfg.ssl_key_path) {
+        validate_tls_file("客户端私钥", key)?;
+        opts = opts.ssl_client_key(key);
+    }
+    Ok(opts)
+}
+
+pub fn postgres_connect_options(
+    cfg: &ConnectionConfig,
+    host: &str,
+    port: u16,
+) -> Result<sqlx::postgres::PgConnectOptions, String> {
+    let url = postgres_url(cfg, host, port);
+    let mut opts: sqlx::postgres::PgConnectOptions = url
+        .parse()
+        .map_err(|e| format!("[database] 解析 PostgreSQL 连接参数失败: {e}"))?;
+
+    if let Some(ca) = non_empty_trimmed(&cfg.ssl_ca_path) {
+        validate_tls_file("CA 根证书", ca)?;
+        opts = opts.ssl_root_cert(ca);
+    }
+    if let Some(cert) = non_empty_trimmed(&cfg.ssl_cert_path) {
+        validate_tls_file("客户端证书", cert)?;
+        opts = opts.ssl_client_cert(cert);
+    }
+    if let Some(key) = non_empty_trimmed(&cfg.ssl_key_path) {
+        validate_tls_file("客户端私钥", key)?;
+        opts = opts.ssl_client_key(key);
+    }
+    Ok(opts)
+}
+
 pub async fn open_mysql_pool(
     cfg: &ConnectionConfig,
     max_connections: u32,
 ) -> Result<DbPool<sqlx::MySqlPool>, String> {
     let via_ssh = ssh_enabled(cfg);
     let endpoint = endpoint_for_cfg(cfg).await?;
-    let url = mysql_url(cfg, &endpoint.host, endpoint.port);
+    let opts = mysql_connect_options(cfg, &endpoint.host, endpoint.port)?;
     let pool = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(6))
-        .connect(&url)
+        .connect_with(opts)
         .await
         .map_err(|e| diagnose_db_error(cfg, &e.to_string(), via_ssh).to_user_message())?;
 
@@ -299,11 +433,11 @@ pub async fn open_postgres_pool(
 ) -> Result<DbPool<sqlx::PgPool>, String> {
     let via_ssh = ssh_enabled(cfg);
     let endpoint = endpoint_for_cfg(cfg).await?;
-    let url = postgres_url(cfg, &endpoint.host, endpoint.port);
+    let opts = postgres_connect_options(cfg, &endpoint.host, endpoint.port)?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(6))
-        .connect(&url)
+        .connect_with(opts)
         .await
         .map_err(|e| diagnose_db_error(cfg, &e.to_string(), via_ssh).to_user_message())?;
 
@@ -428,4 +562,35 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_cert_validation_rejects_missing_files_and_accepts_existing_ones() {
+        let mut cfg = ConnectionConfig {
+            kind: DbKind::Postgres,
+            host: "127.0.0.1".into(),
+            port: Some(5432),
+            database: "postgres".into(),
+            ssl_mode: Some("verify-full".into()),
+            ssl_ca_path: Some("/nonexistent/lazydba_missing_ca.pem".into()),
+            ..Default::default()
+        };
+        let err = postgres_connect_options(&cfg, "127.0.0.1", 5432).unwrap_err();
+        assert!(err.contains("[db_tls]"));
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let p = tmp.path().to_string_lossy().to_string();
+        cfg.ssl_ca_path = Some(p.clone());
+        cfg.ssl_cert_path = Some(p.clone());
+        cfg.ssl_key_path = Some(p);
+        assert!(postgres_connect_options(&cfg, "127.0.0.1", 5432).is_ok());
+
+        cfg.kind = DbKind::MySql;
+        cfg.port = Some(3306);
+        assert!(mysql_connect_options(&cfg, "127.0.0.1", 3306).is_ok());
+    }
 }

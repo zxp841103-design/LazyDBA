@@ -28,20 +28,33 @@ export interface SyncProgressEvent {
   skipped?: boolean;
 }
 
-// SQLite / 通用 SQL 执行结果（QueryResult 兼容）
+// SQLite / 通用 SQL 执行结果（QueryResult 兼容，支持大查询截断与多语句多结果集）
 export interface QueryResult {
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
   durationMs: number;
+  truncated?: boolean;
+  maxRows?: number;
+  statement?: string;
+  resultSets?: QueryResult[];
 }
 
 // MySQL / PostgreSQL / Redis 通用 SQL 执行结果
-export interface DbExecuteResult {
-  columns: string[];
-  rows: Record<string, unknown>[];
-  rowCount: number;
-  durationMs: number;
+export type DbExecuteResult = QueryResult;
+
+/** 实时数据库活跃会话 / 进程信息 */
+export interface ProcessInfo {
+  id: string;
+  user: string;
+  host: string;
+  database: string;
+  command: string;
+  state: string;
+  durationSecs: number;
+  waitEvent: string;
+  sql: string;
+  isSelf: boolean;
 }
 
 export interface GreetResult {
@@ -271,11 +284,20 @@ export const backend = {
   redisKeyDelete: (cfg: ConnectionConfig, key: string) =>
     invoke<boolean>("redis_key_delete", { cfg, key }),
 
-  // 通用 SQL 执行（MySQL / PostgreSQL / SQLite / Redis，支持取消与超时）
-  dbExecute: (cfg: ConnectionConfig, sql: string, queryId?: string, timeoutSecs?: number) =>
-    invoke<DbExecuteResult>("db_execute", { cfg, sql, queryId, timeoutSecs }),
+  // 通用 SQL 执行（MySQL / PostgreSQL / SQLite / Redis / 扩展引擎，支持真实取消、超时、大结果集行数上限与多结果集）
+  dbExecute: (
+    cfg: ConnectionConfig,
+    sql: string,
+    queryId?: string,
+    timeoutSecs?: number,
+    maxRows?: number,
+  ) => invoke<DbExecuteResult>("db_execute", { cfg, sql, queryId, timeoutSecs, maxRows }),
   dbCancelQuery: (queryId: string) =>
     invoke<boolean>("db_cancel_query", { queryId }),
+  dbProcessList: (cfg: ConnectionConfig) =>
+    invoke<ProcessInfo[]>("db_process_list", { cfg }),
+  dbKillProcess: (cfg: ConnectionConfig, processId: string, killType: "query" | "session") =>
+    invoke<string>("db_kill_process", { cfg, processId, killType }),
   dbApplyStructure: (cfg: ConnectionConfig, statements: string[]) =>
     invoke<void>("db_apply_structure", { cfg, statements }),
   dbExecDdl: (cfg: ConnectionConfig, statements: string[]) =>

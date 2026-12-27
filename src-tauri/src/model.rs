@@ -88,6 +88,7 @@ impl DbKind {
 pub enum SshAuth {
   Password,
   Key,
+  Agent,
 }
 
 /// 可选 SSH 隧道配置
@@ -125,6 +126,12 @@ pub struct ConnectionConfig {
   /// 细粒度 SSL/TLS 校验模式：disable | prefer | require | verify-ca | verify-full
   /// 未设置时自动兼容旧版 `ssl` 布尔开关
   pub ssl_mode: Option<String>,
+  /// 自定义 CA 根证书路径（PEM，用于 verify-ca / verify-full）
+  pub ssl_ca_path: Option<String>,
+  /// 客户端 mTLS 证书路径（PEM，可选）
+  pub ssl_cert_path: Option<String>,
+  /// 客户端 mTLS 私钥路径（PEM，可选）
+  pub ssl_key_path: Option<String>,
   pub ssh: Option<SshConfig>,
   /// 环境标签：dev / test / prod
   pub env: Option<String>,
@@ -148,6 +155,9 @@ impl Default for ConnectionConfig {
       password: None,
       ssl: Some(false),
       ssl_mode: None,
+      ssl_ca_path: None,
+      ssl_cert_path: None,
+      ssl_key_path: None,
       ssh: None,
       env: None,
       read_only: Some(false),
