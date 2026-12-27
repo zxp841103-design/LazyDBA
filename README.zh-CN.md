@@ -5,6 +5,7 @@
 一个轻量、快速、跨平台的开源桌面数据库客户端，基于 **Tauri 2 + Rust + React + TypeScript** 构建。支持 **MySQL / MariaDB / TiDB / OceanBase / PostgreSQL / SQLite / Redis / SQL Server (MSSQL) / MongoDB / ClickHouse / DuckDB**，内置 SSH 隧道、可视化表结构编辑、分库本地审计日志、SQL 工作台与跨库结构/数据同步。
 
 [![CI](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml/badge.svg)](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/zxp841103-design/LazyDBA?display_name=tag)](https://github.com/zxp841103-design/LazyDBA/releases)
 ![License: MIT](https://img.shields.io/badge/License-MIT-0f6e56.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)
@@ -134,6 +135,7 @@ npm run tauri build
 - [开发指南与工程约定](docs/development.md)
 - [路线图](docs/ROADMAP.zh-CN.md)
 - [参与贡献](CONTRIBUTING.md)
+- [行为准则](CODE_OF_CONDUCT.md)
 - [安全策略](SECURITY.md)
 - [更新日志](CHANGELOG.md)
 

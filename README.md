@@ -5,6 +5,7 @@
 A lightweight, fast, cross-platform open-source desktop database client built with **Tauri 2 + Rust + React + TypeScript**. Supports **MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, SQLite, Redis, SQL Server (MSSQL), MongoDB, ClickHouse, and DuckDB** with built-in SSH tunneling, visual schema editing, per-database audit logging, SQL workbench, and safe cross-database synchronization.
 
 [![CI](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml/badge.svg)](https://github.com/zxp841103-design/LazyDBA/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/zxp841103-design/LazyDBA?display_name=tag)](https://github.com/zxp841103-design/LazyDBA/releases)
 ![License: MIT](https://img.shields.io/badge/License-MIT-0f6e56.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)
@@ -137,6 +138,7 @@ If you install an unsigned binary from GitHub Releases:
 - [Development Guide](docs/development.en.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Contributing Guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 

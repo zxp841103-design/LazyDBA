@@ -7,35 +7,24 @@ All notable changes to **LazyDBA (懒人DBA)** are documented in this file.
 
 ## [Unreleased]
 
-### Added / 新增
-- **CLI Installation (macOS & Ubuntu) / 命令行一键安装**：Added `scripts/install.sh` (auto-detects macOS/Linux & arm64/x64, SHA-256 verification, `.dmg` / `.deb` / `.AppImage` support, `--dry-run`, `--uninstall`), Homebrew Cask formula (`Casks/lazydba.rb`), and automatic `SHA256SUMS-*.txt` release asset publishing. / 新增跨平台一键安装脚本 `scripts/install.sh`、macOS Homebrew Cask（`Casks/lazydba.rb`）以及 Release 自动附带 `SHA256SUMS-*.txt` 校验文件。
-- **Bilingual Documentation / 完整中英双语文档**：Added full English and Simplified Chinese coverage across all root, GitHub template, and `docs/` documents. / 补全所有根目录文档、GitHub 模板及 `docs/` 技术文档的中英双语版本。
-- **LazyDBA Rebrand / 正式品牌命名**：Officially named **LazyDBA (懒人DBA)** with updated UI branding, installer identifiers (`com.lazydba.desktop`), docs, and seamless migration from legacy local data directories. / 项目正式命名为 **LazyDBA（懒人DBA）**，同步更新 UI 品牌、安装包标识、文档及旧版数据目录自动无感迁移。
-- **11 Database Engines / 累计支持 11 种数据库**：Added drivers for **MariaDB, TiDB, OceanBase, SQL Server (MSSQL), MongoDB, ClickHouse, and DuckDB** (CLI bridge) alongside MySQL, PostgreSQL, SQLite, and Redis. / 新增 **MariaDB、TiDB、OceanBase、SQL Server (MSSQL)、MongoDB、ClickHouse、DuckDB** 支持（累计 11 种数据库）。
-- **Per-Database Audit Logs / 分库本地审计日志**：Per-connection & per-database audit logging (`SQLite` + `<app_data_dir>/audit/<conn>/<db>.jsonl`) with action filtering, JSONL/CSV export, and per-database cleanup. / 新增分库本地审计日志，支持按连接/数据库与操作类型筛选、导出 JSONL/CSV 及单库清理。
-- **Granular SSL/TLS Modes / 细粒度 SSL/TLS 校验**：Added 5 TLS modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`). / 新增五档 SSL/TLS 校验模式。
-- **Workbench & Sync Productivity / 工作台与同步增强**：One-click sync config duplication, draggable persistent dividers for the sidebar and SQL editor (double-click to reset), and live SQL preview progress reporting. / 支持同步配置一键复制、侧栏与 SQL 编辑区分隔线拖动调节与记忆（双击复位）、SQL 预览实时进度反馈。
-
-### Changed / 变更
-- **Security Hardening / 安全架构加固**：Credentials are encrypted with a 256-bit random master key (Windows DPAPI / Unix `0600`) and never returned in plaintext to WebView JS; audit logs, diagnostics, and crash logs automatically redact secrets and connection-string passwords. / 凭据改用随机 256-bit 主密钥（Windows DPAPI / Unix `0600`）加密且明文永不返回前端 WebView；审计日志、错误诊断与崩溃日志自动脱敏凭据。
-- **Unified Dark Mode / 深色模式优化**：Redesigned dark theme palette for consistent multi-layer surfaces and text contrast. / 全面优化夜间模式配色体系，统一多层级深色界面与文字对比度。
-- **Faster Parallel Sync Preview / 同步预览性能提升**：Reuses warm connection pools, batch-loads schemas, fetches source/target rows concurrently across tables, and decodes columns by type. / 复用热连接池、批量预加载表结构、多表与源/目标并发拉取与按列类型快速解码。
-- **Default Database Auto-Selection / 默认库自动选中**：Automatically selects the configured default database on MySQL/PostgreSQL connect. / 连接 MySQL / PostgreSQL 成功后自动选中配置中的默认数据库。
-- **100% Pure Rust Crypto / 零 OpenSSL 依赖**：Replaced `openssl` with pure Rust (`aes` / `blowfish` / `cbc`) for Navicat `.ncx` decryption, removing system OpenSSL build dependencies. / 使用纯 Rust 实现 Navicat `.ncx` 解密，彻底消除跨平台系统 OpenSSL 依赖。
-- **Cleaner Top Bar / 顶栏精简**：Removed redundant `Tauri 壳` label from the desktop top bar. / 桌面端顶部栏移除冗余提示文案。
-
-### Fixed / 修复
-- Fixed target table list collapsing under flex layout and loading race conditions in the sync configuration editor. / 修复同步配置编辑页中目标表结构列表在多表场景下被 Flex 压缩折叠及加载竞态问题。
-- Fixed Windows SQLite export path validation mismatch caused by `canonicalize` UNC prefixes. / 修复 Windows 平台下 SQLite 导出路径安全校验（`canonicalize` 前缀不一致）问题。
-
 ---
 
-## [0.1.0] - 2026-08-21
+## [0.1.0] - 2026-12-27
+
+First public open-source release of **LazyDBA (懒人DBA)**. / **LazyDBA（懒人DBA）** 首个公开发行版本。
 
 ### Added / 新增
-- Initial release supporting **MySQL, PostgreSQL, SQLite, and Redis** connection management, grouping, read-only mode, and environment badges (`PROD` / `TEST` / `DEV`). / 首个版本，支持 MySQL / PostgreSQL / SQLite / Redis 连接管理、分组、只读模式与环境标签。
-- Local encrypted credential storage, JSON connection import/export, and Navicat `.ncx` import. / 本机加密存储连接凭证、JSON 连接导入/导出与 Navicat `.ncx` 导入。
-- Pure-Rust SSH tunneling (password & private key auth) with staged connection diagnostics. / 纯 Rust SSH 隧道与分阶段连接诊断。
-- Multi-tab workbench: multi-query subtabs, SQL formatting/syntax check/`EXPLAIN`, paginated data browser with inline editing, visual table structure editor, ER diagram, and command palette (`Ctrl/Cmd + K`). / 多连接多查询工作台、SQL 格式化/语法检查/执行计划、数据分页与行内编辑、可视化表结构编辑、ER 图与命令面板。
-- Cross-database structure & data sync with SQL preview, SHA-256 staleness verification, per-table transactions, cancellation, history, and scheduled sync tasks. / 跨库表结构与数据同步（预览确认、SHA-256 防过期校验、按表事务、取消、历史记录与定时同步）。
-- SQL / CSV import & export and SQL execution logging. / SQL / CSV 导入导出与执行日志记录。
+- **11 Database Engines / 累计支持 11 种数据库**：MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, SQLite, Redis, SQL Server (MSSQL), MongoDB, ClickHouse, and DuckDB (CLI bridge). / 支持 MySQL、MariaDB、TiDB、OceanBase、PostgreSQL、SQLite、Redis、SQL Server (MSSQL)、MongoDB、ClickHouse、DuckDB（CLI 桥接）。
+- **Connection Management & Migration / 连接管理与迁移**：Connection grouping, duplication, environment badges (`PROD` / `TEST` / `DEV`), read-only mode, staged connection diagnostics, JSON import/export (redacted by default), and **Navicat `.ncx` import** (pure Rust crypto, zero OpenSSL dependency). / 支持连接分组、复制、环境标签、只读模式、10 阶段连接诊断、JSON 脱敏导入导出与纯 Rust **Navicat `.ncx` 导入**（无需系统 OpenSSL）。
+- **SSH Tunnel & Security Hardening / SSH 隧道与安全架构**：Pure-Rust `russh` SSH tunneling with password/key auth and **TOFU host key fingerprint verification** (`ssh_known_hosts.json`); local AES-256-GCM credential encryption with 256-bit random master key (Windows DPAPI / Unix `0600`), masked frontend IPC (secrets resolved server-side in Rust), and 5 SSL/TLS verification modes (`disable` / `prefer` / `require` / `verify-ca` / `verify-full`). / 纯 Rust SSH 隧道与 TOFU 主机指纹校验；AES-256-GCM + 随机主密钥加密（DPAPI/`0600`）、前端零明文与五档 SSL/TLS 模式。
+- **Multi-Tab Visual Workbench / 多标签可视化工作台**：Auto-select configured database, resizable sidebar & SQL editor panels, light & unified dark themes, EN/ZH switcher, multi-query subtabs, SQL autocomplete/format/syntax check/`EXPLAIN`, saved queries, command palette (`Ctrl/Cmd + K`), paginated data browser with inline transactional edits, visual table structure editor, table creation wizard, interactive ER diagram, Redis key tree inspector, and streaming SQL/CSV import & export. / 多连接工作台、可调分隔布局、浅/深双主题、中英切换、SQL 编辑器、数据分页与行内编辑、可视化建表与表结构编辑、ER 图、Redis Key 树形管理及流式 SQL/CSV 导入导出。
+- **Per-Database Audit Logs / 分库本地审计日志**：Per-connection & per-database audit logging (`SQLite` + `<app_data_dir>/audit/<conn>/<db>.jsonl`) with automatic secret redaction, action filtering, JSONL/CSV export, and per-database cleanup. / 分库本地审计日志与自动脱敏，支持筛选、导出 JSONL/CSV 与单库清理。
+- **Cross-Database Sync & Scheduler / 跨库同步与定时任务**：Structure & data sync across MySQL-compatible / PostgreSQL / SQLite with fast parallel SQL preview, FK topological ordering, SHA-256 staleness verification, 100k-row safety cap, cancellation, history, and scheduled sync tasks. / 支持结构/数据跨库同步、并行预览、外键拓扑排序、SHA-256 防过期校验、取消、历史与定时任务。
+- **CLI Installation & Bilingual Docs / 命令行安装与完整双语文档**：One-line macOS & Ubuntu installer (`scripts/install.sh`), macOS Homebrew Cask (`Casks/lazydba.rb`), automated CI/Release pipelines with `SHA256SUMS-*.txt`, and complete English + Simplified Chinese documentation. / 跨平台一键安装脚本、Homebrew Cask、自动 CI/Release 与完整中英双语文档。
+
+### Fixed / 修复
+- Fixed PostgreSQL `attidentity` and catalog `name` column decoding during full SQL export. / 修复 PostgreSQL 全库导出时的字段类型兼容问题。
+- Prevented UTF-8 character-boundary panics in audit SQL sanitizer and `WHERE` filter parser. / 修复审计 SQL 脱敏与 `WHERE` 筛选解析中的多字节 UTF-8 切片边界问题。
+- Fixed sync target table list collapsing under flex layout and loading race conditions. / 修复同步配置编辑页目标表列表折叠及加载竞态问题。
+- Fixed Windows SQLite export path validation mismatch caused by `canonicalize` UNC prefixes. / 修复 Windows 下 SQLite 导出路径校验的 UNC 前缀不一致问题。
+- Removed legacy M1 `sqlite_open`/`sqlite_query` commands and unused `zustand` dependency, and hardened CI/Release workflows. / 移除遗留 M1 命令与未使用依赖，加固 CI/Release 工作流。
