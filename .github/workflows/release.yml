@@ -141,7 +141,7 @@ jobs:
           } | Set-Content -Path "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" -Encoding UTF8
 
       - name: Upload Checksums Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SHA256SUMS-${{ matrix.artifact_name }}
           path: checksums/SHA256SUMS-*.txt
@@ -203,7 +203,7 @@ jobs:
             | sed -E 's|^([0-9a-fA-F]+[[:space:]]+).*/|\1|' > "checksums/SHA256SUMS-${{ matrix.artifact_name }}.txt" || true
 
       - name: Upload Checksums Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SHA256SUMS-${{ matrix.artifact_name }}
           path: checksums/SHA256SUMS-*.txt
