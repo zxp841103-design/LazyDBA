@@ -362,8 +362,21 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            // 仅当构建配置包含有效的签名公钥（plugins.updater.pubkey）时注册自动更新插件，
+            // 避免本地/社区未签名构建因缺少 plugins.updater 配置而在启动阶段 panic
+            let has_updater_cfg = app
+                .config()
+                .plugins
+                .0
+                .get("updater")
+                .and_then(|v| v.get("pubkey"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|k| !k.trim().is_empty());
+            if has_updater_cfg {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             // 初始化连接配置持久化存储（自动兼容迁移旧目录）
             let data_dir = app_data_dir(&app.handle());
             std::fs::create_dir_all(&data_dir).ok();
