@@ -27,7 +27,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 # M2: 数据库驱动（启用对应数据库特性）
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "mysql", "postgres", "sqlite", "chrono", "uuid", "rust_decimal", "json"] }
-redis = { version = "0.27", features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
+redis = { version = "1.6", features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
 # P1/P2: SQL Server (纯 Rust TDS + rustls)、MongoDB (纯 Rust + rustls)、ClickHouse (HTTP JSON + rustls)
 tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono", "rust_decimal"] }
 tokio-util = { version = "0.7", features = ["compat"] }
