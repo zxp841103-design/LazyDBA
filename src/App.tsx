@@ -26,6 +26,7 @@ import {
   Link2,
   ListChecks,
   Loader2,
+  Minimize2,
   MinusCircle,
   Pencil,
   Play,
@@ -351,6 +352,10 @@ export default function App() {
       // ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    backend.appSetTrayLocale(locale).catch(() => {});
+  }, [locale]);
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -2361,6 +2366,14 @@ export default function App() {
             aria-label={t(locale, "switchLangTitle")}
           >
             {locale === "zh" ? "EN" : "中"}
+          </button>
+          <button
+            className="icon-btn"
+            onClick={() => void backend.appHideToTray().catch(() => {})}
+            title={tr("最小化到系统托盘（定时同步保持后台运行）", "Minimize to system tray (keeps scheduled syncs running)")}
+            aria-label={tr("最小化到系统托盘", "Minimize to system tray")}
+          >
+            <Minimize2 size={14} />
           </button>
           <button
             className="icon-btn"

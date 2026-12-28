@@ -35,8 +35,71 @@ use sqlcheck::sql_check;
 use ssh::SshTunnelManager;
 use store::StoreState;
 use sync::{sync_cancel, sync_delete, sync_history_clear, sync_history_list, sync_list, sync_preview, sync_run, sync_upsert};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Runtime, WindowEvent};
+
+const MAIN_TRAY_ID: &str = "main-tray";
+static APP_EXITING: AtomicBool = AtomicBool::new(false);
+
+fn restore_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+fn build_tray_menu<R: Runtime>(app: &AppHandle<R>, is_en: bool) -> tauri::Result<Menu<R>> {
+    let show_item = MenuItem::with_id(
+        app,
+        "tray_show",
+        if is_en { "Show LazyDBA" } else { "显示主窗口" },
+        true,
+        None::<&str>,
+    )?;
+    let hide_item = MenuItem::with_id(
+        app,
+        "tray_hide",
+        if is_en { "Minimize to Tray" } else { "最小化到托盘" },
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        "tray_quit",
+        if is_en { "Quit LazyDBA" } else { "退出 LazyDBA" },
+        true,
+        None::<&str>,
+    )?;
+    Menu::with_items(app, &[&show_item, &hide_item, &sep, &quit_item])
+}
+
+/// 主动隐藏主窗口到系统托盘
+#[tauri::command]
+fn app_hide_to_tray(app: AppHandle) {
+    hide_main_window(&app);
+}
+
+/// 同步系统托盘右键菜单语言（中/英切换）
+#[tauri::command]
+fn app_set_tray_locale(app: AppHandle, locale: String) -> Result<(), String> {
+    let is_en = locale.trim().to_ascii_lowercase().starts_with("en");
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let menu = build_tray_menu(&app, is_en).map_err(|e| e.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 
 /// 返回当前应用版本号
 #[tauri::command]
@@ -409,12 +472,70 @@ pub fn run() {
             // 启动数据同步定时任务后台调度器
             scheduler::start_sync_scheduler(app.handle().clone());
 
+            // 初始化系统托盘（支持最小化/关闭到托盘、左键单击唤醒、右键退出）
+            let tray_menu = build_tray_menu(app.handle(), false)?;
+            let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
+                .menu(&tray_menu)
+                .tooltip("LazyDBA · 懒人DBA")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_show" => restore_main_window(app),
+                    "tray_hide" => hide_main_window(app),
+                    "tray_quit" => {
+                        APP_EXITING.store(true, Ordering::Release);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        restore_main_window(tray.app_handle());
+                    }
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app)?;
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if !APP_EXITING.load(Ordering::Acquire) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+                WindowEvent::Resized(_) => {
+                    // 点击系统最小化按钮时自动收起至托盘（隐藏任务栏占位）
+                    if window.is_visible().unwrap_or(false)
+                        && window.is_minimized().unwrap_or(false)
+                    {
+                        let _ = window.hide();
+                    }
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             greet,
             app_version,
             app_check_github_release,
+            app_hide_to_tray,
+            app_set_tray_locale,
             conn_list,
             groups::group_list,
             groups::group_save,
@@ -475,6 +596,13 @@ pub fn run() {
             db_import_csv,
             db_import_sql_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                restore_main_window(app);
+            }
+            let _ = (app, event);
+        });
 }

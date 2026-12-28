@@ -236,6 +236,8 @@ export const backend = {
   greet: () => invoke<GreetResult>("greet", { name: "LazyDBA" }),
   appVersion: () => invoke<string>("app_version"),
   appCheckGithubRelease: () => invoke<LatestReleaseInfo>("app_check_github_release"),
+  appHideToTray: () => invoke<void>("app_hide_to_tray"),
+  appSetTrayLocale: (locale: "zh" | "en") => invoke<void>("app_set_tray_locale", { locale }),
 
   // 连接管理（M2）
   connList: () => invoke<ConnectionConfig[]>("conn_list"),
