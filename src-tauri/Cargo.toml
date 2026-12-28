@@ -52,7 +52,7 @@ same-file = "1"
 # M4: Navicat 连接导入（纯 Rust 实现 AES-128-CBC / Blowfish-CBC，无需系统 OpenSSL）
 quick-xml = "0.37"
 hex = "0.4"
-aes = "0.8"
+aes = "0.9"
 blowfish = "0.9"
 cbc = { version = "0.1", features = ["block-padding"] }
 # M5: 文件保存对话框、自动更新与进程重启
