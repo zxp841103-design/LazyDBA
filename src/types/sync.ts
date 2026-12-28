@@ -61,6 +61,10 @@ export interface SyncPreview {
   unchangedRows: number;
   warnings: string[];
   fingerprint: string;
+  /** 是否启用了大表 Keyset 主键游标流式同步 */
+  streaming?: boolean;
+  /** 流式同步使用的主键游标列 */
+  streamingPk?: string[];
 }
 
 /** 一次同步任务汇总 */

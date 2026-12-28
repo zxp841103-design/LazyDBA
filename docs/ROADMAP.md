@@ -17,11 +17,13 @@ This document tracks completed milestones and planned future improvements for La
 
 - **CodeMirror 6 SQL Workbench**: Syntax highlighting (light/dark), multi-table `FROM`/`JOIN` alias autocomplete, inline syntax error diagnostics, and multi-statement multi-result tabs.
 - **Server-Side Cancel & Row Cap**: Real MySQL `KILL QUERY`, PostgreSQL `pg_cancel_backend`, and SQLite `InterruptHandle` cancellation on cancel/timeout, plus streaming query row-cap protection (default 5,000 rows).
-- **Enterprise Connectivity**: One-click connection URI parser, custom CA root & client mTLS certificate paths, and local `ssh-agent` authentication.
+- **Enterprise Connectivity**: One-click connection URI parser, custom CA root & client mTLS certificates (MySQL-compatible, PostgreSQL, ClickHouse, MongoDB), Redis `rediss://` TLS, and cross-platform local `ssh-agent` authentication (macOS/Linux `SSH_AUTH_SOCK` + Windows OpenSSH Named Pipe).
 - **Server Activity Monitor**: Live `SHOW FULL PROCESSLIST` / `pg_stat_activity` inspection with auto-refresh, slow-query highlights, and audited cancel/kill actions.
+- **Large-Table Keyset Streaming Sync**: Automatic keyset-cursor streaming sync (single & composite primary keys) for tables exceeding 100k rows with an 8 MiB byte-level memory budget, adaptive page sizing, and chunked commits.
+- **Auto-Updater & Signing Pipeline**: Integrated `tauri-plugin-updater` + `tauri-plugin-process` with an in-app update checker (plus GitHub Releases fallback for unsigned builds) and opt-in CI signing/notarization & `latest.json` publishing.
+- **Full EN/ZH UI & Diagnostic Localization**: Completed bilingual coverage across all frontend modals, URI errors, and all 10 backend connection diagnostic stages.
 
 ## Planned
 
-- **Large-table streaming sync**: Keyset-paginated streaming for tables exceeding 100k rows with byte-bounded memory budgets.
-- **Auto-updater & signed releases**: `tauri-plugin-updater` integration with code-signed Windows/macOS installers.
-- **Full UI i18n**: Complete English & Simplified Chinese localization across all modals and diagnostics.
+- **Modularization & Live DB Integration Matrix**: Split large frontend/backend modules and add live integration test matrices against real MySQL / PostgreSQL / Redis instances.
+- **Production Signing Certificates**: Provision Windows Authenticode and Apple Developer ID secrets to enable fully signed & notarized auto-updating releases.

@@ -633,6 +633,14 @@ pub fn mongodb_uri(cfg: &ConnectionConfig, host: &str, port: u16) -> String {
             params.push("tlsAllowInvalidCertificates=true".to_string());
         }
     }
+    if cfg.effective_ssl_mode() != "disable" {
+        if let Some(ca) = cfg.ssl_ca_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("tlsCAFile={}", url_encode_component(ca)));
+        }
+        if let Some(cert) = cfg.ssl_cert_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("tlsCertificateKeyFile={}", url_encode_component(cert)));
+        }
+    }
     format!("mongodb://{auth}{host}:{port}/{db_seg}?{}", params.join("&"))
 }
 
@@ -641,6 +649,18 @@ async fn connect_mongodb_endpoint(
     host: &str,
     port: u16,
 ) -> Result<mongodb::Client, String> {
+    if cfg.effective_ssl_mode() != "disable" {
+        if let Some(ca) = cfg.ssl_ca_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !std::path::Path::new(ca).is_file() {
+                return Err(format!("[db_tls] CA 根证书文件不存在或不可读：{ca}"));
+            }
+        }
+        if let Some(cert) = cfg.ssl_cert_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !std::path::Path::new(cert).is_file() {
+                return Err(format!("[db_tls] 客户端证书文件不存在或不可读：{cert}"));
+            }
+        }
+    }
     let uri = mongodb_uri(cfg, host, port);
     let mut opts = mongodb::options::ClientOptions::parse(&uri)
         .await
@@ -1131,6 +1151,32 @@ fn clickhouse_client(cfg: &ConnectionConfig, timeout_secs: u64) -> Result<reqwes
         .timeout(Duration::from_secs(timeout_secs));
     if matches!(cfg.effective_ssl_mode(), "prefer" | "require") {
         builder = builder.danger_accept_invalid_certs(true);
+    }
+    if cfg.effective_ssl_mode() != "disable" {
+        if let Some(ca) = cfg.ssl_ca_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let bytes = std::fs::read(ca)
+                .map_err(|e| format!("[db_tls] 读取 CA 根证书失败（{ca}）: {e}"))?;
+            let cert = reqwest::Certificate::from_pem(&bytes)
+                .map_err(|e| format!("[db_tls] 解析 CA 根证书 PEM 失败: {e}"))?;
+            builder = builder.add_root_certificate(cert);
+        }
+        if let Some(cert_path) = cfg.ssl_cert_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut pem = std::fs::read(cert_path)
+                .map_err(|e| format!("[db_tls] 读取客户端证书失败（{cert_path}）: {e}"))?;
+            if let Some(key_path) = cfg.ssl_key_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if key_path != cert_path {
+                    let key_bytes = std::fs::read(key_path)
+                        .map_err(|e| format!("[db_tls] 读取客户端私钥失败（{key_path}）: {e}"))?;
+                    if !pem.ends_with(b"\n") {
+                        pem.push(b'\n');
+                    }
+                    pem.extend_from_slice(&key_bytes);
+                }
+            }
+            let identity = reqwest::Identity::from_pem(&pem)
+                .map_err(|e| format!("[db_tls] 解析客户端 mTLS 证书/私钥失败: {e}"))?;
+            builder = builder.identity(identity);
+        }
     }
     builder
         .build()
@@ -1846,9 +1892,13 @@ mod tests {
         assert!(uri.contains("tlsAllowInvalidCertificates=true"));
 
         cfg.ssl_mode = Some("verify-full".into());
+        cfg.ssl_ca_path = Some("/etc/ssl/ca.pem".into());
+        cfg.ssl_cert_path = Some("/etc/ssl/client.pem".into());
         let strict = mongodb_uri(&cfg, "10.0.0.12", 27017);
         assert!(strict.contains("tls=true"));
         assert!(!strict.contains("tlsAllowInvalidCertificates=true"));
+        assert!(strict.contains("tlsCAFile=%2Fetc%2Fssl%2Fca.pem"));
+        assert!(strict.contains("tlsCertificateKeyFile=%2Fetc%2Fssl%2Fclient.pem"));
     }
 
     #[test]
@@ -1868,5 +1918,8 @@ mod tests {
             clickhouse_base_url(&cfg, "127.0.0.1", 8443),
             "https://127.0.0.1:8443/?database=analytics"
         );
+        cfg.ssl_ca_path = Some("/nonexistent/lazydba_missing_ch_ca.pem".into());
+        let err = clickhouse_client(&cfg, 5).unwrap_err();
+        assert!(err.contains("[db_tls]"));
     }
 }

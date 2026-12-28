@@ -97,6 +97,7 @@ import CommandPalette from "./components/CommandPalette";
 import SqlLogView, { auditBucketKey, type SqlLogEntry } from "./components/SqlLogView";
 import { SyncPreviewModal, type SyncPreviewState } from "./components/SyncPreviewModal";
 import ProcessListModal from "./components/ProcessListModal";
+import UpdateCheckModal from "./components/UpdateCheckModal";
 import { applyParsedUriToForm, parseConnectionUri } from "./utils/connectionUri";
 import { buildExplainSql, formatSql, quoteIdent } from "./utils/sqlFormat";
 import {
@@ -321,6 +322,7 @@ export default function App() {
   const [selectedSql, setSelectedSql] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [processListOpen, setProcessListOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [uriInput, setUriInput] = useState("");
   const [queryMaxRows, setQueryMaxRows] = useState<number>(() => {
     try {
@@ -738,7 +740,7 @@ export default function App() {
   function handleApplyUri() {
     if (!form || !uriInput.trim()) return;
     try {
-      const parsed = parseConnectionUri(uriInput);
+      const parsed = parseConnectionUri(uriInput, locale);
       setForm((prev) => (prev ? applyParsedUriToForm(prev, parsed) : prev));
       setUriInput("");
       setNotice({
@@ -824,7 +826,7 @@ export default function App() {
       if (!cfg.ssh?.enabled) {
         cfg = { ...cfg, ssh: undefined };
       }
-      const r = await backend.connTest(cfg);
+      const r = await backend.connTest(cfg, locale);
       if (r.ok) {
         setConnDiag(null);
         setNotice({
@@ -2200,7 +2202,7 @@ export default function App() {
 
   const groupCandidates = connections.filter((cfg) =>
     (!groupDialog?.existing || (cfg.group ?? "").trim() !== groupDialog.name) &&
-    `${cfg.name} ${cfg.kind} ${cfg.group ?? "未分组"} ${cfg.host} ${cfg.database}`.toLowerCase().includes(groupSearch.trim().toLowerCase()),
+    `${cfg.name} ${cfg.kind} ${cfg.group ?? tr("未分组", "Ungrouped")} ${cfg.host} ${cfg.database}`.toLowerCase().includes(groupSearch.trim().toLowerCase()),
   );
 
   async function saveGroupSelection() {
@@ -2343,6 +2345,14 @@ export default function App() {
             <Search size={13} />
             {t(locale, "quickJump")}
             <kbd className="cmd-kbd">⌘K</kbd>
+          </button>
+          <button
+            className="btn xs"
+            onClick={() => setUpdateModalOpen(true)}
+            title={tr("检查新版本更新", "Check for updates")}
+            aria-label={tr("检查新版本更新", "Check for updates")}
+          >
+            {tr("更新", "Updates")}
           </button>
           <button
             className="btn xs"
@@ -3059,7 +3069,7 @@ export default function App() {
                             <option value="verify-full">{tr("严格校验证书与主机名 (verify-full)", "Verify Full Hostname (verify-full)")}</option>
                           </select>
                         </label>
-                        {effectiveSslMode(form) !== "disable" && (isMysqlCompatible(form.kind) || form.kind === "postgres") && (
+                        {effectiveSslMode(form) !== "disable" && (isMysqlCompatible(form.kind) || form.kind === "postgres" || form.kind === "clickhouse" || form.kind === "mongodb") && (
                           <div className="tls-certs-box span-2">
                             <div className="tls-certs-title">
                               <Shield size={13} />
@@ -3080,8 +3090,10 @@ export default function App() {
                                   </button>
                                 </div>
                               </label>
-                              <label className="field">
-                                {tr("客户端证书（mTLS）", "Client Certificate (mTLS)")}
+                              <label className={form.kind === "mongodb" ? "field span-2" : "field"}>
+                                {form.kind === "mongodb"
+                                  ? tr("客户端证书与私钥合并 PEM（tlsCertificateKeyFile）", "Client Combined Cert+Key PEM (tlsCertificateKeyFile)")
+                                  : tr("客户端证书（mTLS）", "Client Certificate (mTLS)")}
                                 <div className="input-with-btn">
                                   <input
                                     value={form.sslCertPath ?? ""}
@@ -3094,20 +3106,22 @@ export default function App() {
                                   </button>
                                 </div>
                               </label>
-                              <label className="field">
-                                {tr("客户端私钥（mTLS）", "Client Private Key (mTLS)")}
-                                <div className="input-with-btn">
-                                  <input
-                                    value={form.sslKeyPath ?? ""}
-                                    onChange={(e) => updateForm("sslKeyPath", e.target.value || undefined)}
-                                    placeholder="/path/to/client-key.pem"
-                                  />
-                                  <button type="button" className="btn xs" onClick={() => void pickTlsCertFile("sslKeyPath")}>
-                                    <FolderOpen size={13} />
-                                    {tr("浏览", "Browse")}
-                                  </button>
-                                </div>
-                              </label>
+                              {form.kind !== "mongodb" && (
+                                <label className="field">
+                                  {tr("客户端私钥（mTLS）", "Client Private Key (mTLS)")}
+                                  <div className="input-with-btn">
+                                    <input
+                                      value={form.sslKeyPath ?? ""}
+                                      onChange={(e) => updateForm("sslKeyPath", e.target.value || undefined)}
+                                      placeholder="/path/to/client-key.pem"
+                                    />
+                                    <button type="button" className="btn xs" onClick={() => void pickTlsCertFile("sslKeyPath")}>
+                                      <FolderOpen size={13} />
+                                      {tr("浏览", "Browse")}
+                                    </button>
+                                  </div>
+                                </label>
+                              )}
                             </div>
                           </div>
                         )}
@@ -3212,15 +3226,15 @@ export default function App() {
                           >
                             <option value="password">{tr("密码", "Password")}</option>
                             <option value="key">{tr("私钥", "Private Key")}</option>
-                            <option value="agent">{tr("SSH Agent（本机代理）", "SSH Agent (SSH_AUTH_SOCK)")}</option>
+                            <option value="agent">{tr("SSH Agent（本机代理）", "SSH Agent (Local)")}</option>
                           </select>
                         </label>
                         {form.ssh.auth === "agent" ? (
                           <div className="field span-2">
                             <div className="ssh-agent-hint">
                               {tr(
-                                "将自动通过本机 ssh-agent（SSH_AUTH_SOCK）读取已加载的密钥进行免密认证（请先确认终端已运行 ssh-add -l）。",
-                                "Authenticates automatically via local ssh-agent (SSH_AUTH_SOCK). Ensure your keys are loaded with `ssh-add -l`.",
+                                "将自动通过本机 ssh-agent（macOS/Linux 使用 SSH_AUTH_SOCK，Windows 使用 OpenSSH Authentication Agent 管道）读取已加载的密钥进行免密认证（请先确认终端已运行 ssh-add -l）。",
+                                "Authenticates automatically via local ssh-agent (SSH_AUTH_SOCK on macOS/Linux, OpenSSH Authentication Agent pipe on Windows). Ensure keys are loaded with `ssh-add -l`.",
                               )}
                             </div>
                           </div>
@@ -5457,6 +5471,11 @@ export default function App() {
           onClose={() => setProcessListOpen(false)}
           onNotice={(kind, text) => setNotice({ kind, text })}
         />
+      )}
+
+      {/* 应用更新检查弹窗 */}
+      {updateModalOpen && (
+        <UpdateCheckModal onClose={() => setUpdateModalOpen(false)} />
       )}
     </div>
   );

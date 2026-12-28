@@ -117,12 +117,44 @@ jobs:
 
       - run: npm ci
 
+      - name: Configure signed Tauri Updater overlay (when signing keys are set)
+        id: updater_cfg
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ] && [ -n "${TAURI_SIGNING_PUBLIC_KEY}" ]; then
+            cat > src-tauri/tauri.updater.conf.json <<EOF
+          {
+            "bundle": { "createUpdaterArtifacts": true },
+            "plugins": {
+              "updater": {
+                "endpoints": ["https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"],
+                "pubkey": "${TAURI_SIGNING_PUBLIC_KEY}"
+              }
+            }
+          }
+          EOF
+            echo "extra_args=--config src-tauri/tauri.updater.conf.json" >> "${GITHUB_OUTPUT}"
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "extra_args=" >> "${GITHUB_OUTPUT}"
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional Windows Authenticode code signing (auto-enabled when secrets are configured)
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
-          args: ${{ matrix.args }}
+          includeUpdaterJson: ${{ steps.updater_cfg.outputs.enabled == 'true' }}
+          args: ${{ matrix.args }} ${{ steps.updater_cfg.outputs.extra_args }}
 
       - name: Generate SHA-256 Checksums (Linux)
         if: runner.os != 'Windows'
@@ -190,12 +222,48 @@ jobs:
 
       - run: npm ci
 
+      - name: Configure signed Tauri Updater overlay (when signing keys are set)
+        id: updater_cfg
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ] && [ -n "${TAURI_SIGNING_PUBLIC_KEY}" ]; then
+            cat > src-tauri/tauri.updater.conf.json <<EOF
+          {
+            "bundle": { "createUpdaterArtifacts": true },
+            "plugins": {
+              "updater": {
+                "endpoints": ["https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"],
+                "pubkey": "${TAURI_SIGNING_PUBLIC_KEY}"
+              }
+            }
+          }
+          EOF
+            echo "extra_args=--config src-tauri/tauri.updater.conf.json" >> "${GITHUB_OUTPUT}"
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "extra_args=" >> "${GITHUB_OUTPUT}"
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional macOS Developer ID signing & Apple notarization (auto-enabled when secrets are configured)
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
-          args: ${{ matrix.args }}
+          includeUpdaterJson: ${{ steps.updater_cfg.outputs.enabled == 'true' }}
+          args: ${{ matrix.args }} ${{ steps.updater_cfg.outputs.extra_args }}
 
       - name: Generate SHA-256 Checksums (macOS)
         shell: bash

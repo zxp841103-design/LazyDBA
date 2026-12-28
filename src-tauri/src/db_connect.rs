@@ -483,11 +483,18 @@ pub fn redis_url(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<String
         "" => 0,
         value => value.parse::<u32>().map_err(|_| "Redis 数据库编号必须是非负整数")?,
     };
+    let ssl_mode = cfg.effective_ssl_mode();
+    let scheme = if ssl_mode == "disable" { "redis" } else { "rediss" };
+    let suffix = if matches!(ssl_mode, "prefer" | "require") {
+        "#insecure"
+    } else {
+        ""
+    };
     Ok(if cfg.username.as_ref().is_some_and(|u| !u.is_empty())
         && cfg.password.as_ref().is_some_and(|p| !p.is_empty())
     {
         format!(
-            "redis://{}:{}@{}:{}/{database}",
+            "{scheme}://{}:{}@{}:{}/{database}{suffix}",
             url_encode(cfg.username.as_ref().unwrap()),
             url_encode(cfg.password.as_ref().unwrap()),
             host,
@@ -495,13 +502,13 @@ pub fn redis_url(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<String
         )
     } else if cfg.password.as_ref().is_some_and(|p| !p.is_empty()) {
         format!(
-            "redis://:{}@{}:{}/{database}",
+            "{scheme}://:{}@{}:{}/{database}{suffix}",
             url_encode(cfg.password.as_ref().unwrap()),
             host,
             port
         )
     } else {
-        format!("redis://{}:{}/{database}", host, port)
+        format!("{scheme}://{}:{}/{database}{suffix}", host, port)
     })
 }
 
@@ -592,5 +599,23 @@ mod tests {
         cfg.kind = DbKind::MySql;
         cfg.port = Some(3306);
         assert!(mysql_connect_options(&cfg, "127.0.0.1", 3306).is_ok());
+    }
+
+    #[test]
+    fn redis_url_switches_to_rediss_for_tls_modes() {
+        let mut cfg = ConnectionConfig {
+            kind: DbKind::Redis,
+            host: "127.0.0.1".into(),
+            port: Some(6379),
+            database: "2".into(),
+            password: Some("s3cr3t".into()),
+            ssl_mode: Some("disable".into()),
+            ..Default::default()
+        };
+        assert_eq!(redis_url(&cfg, "127.0.0.1", 6379).unwrap(), "redis://:s3cr3t@127.0.0.1:6379/2");
+        cfg.ssl_mode = Some("require".into());
+        assert_eq!(redis_url(&cfg, "127.0.0.1", 6379).unwrap(), "rediss://:s3cr3t@127.0.0.1:6379/2#insecure");
+        cfg.ssl_mode = Some("verify-full".into());
+        assert_eq!(redis_url(&cfg, "127.0.0.1", 6379).unwrap(), "rediss://:s3cr3t@127.0.0.1:6379/2");
     }
 }

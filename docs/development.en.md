@@ -82,7 +82,10 @@ cd src-tauri && cargo test --lib sync::tests
 
 1. **Frontend Modularization**: `src/App.tsx` (~5,200 lines) and `src/styles.css` (~4,800 lines) currently centralize most view and state logic; gradually split into dedicated feature modules (`ConnectionsView`, `WorkbenchView`, `SyncView`, `AuditLogView`).
 2. **Backend Modularization & Stricter Linting**: Break down large backend modules (`sync.rs`, `schema.rs`) into focused submodules, prune remaining `#[allow(dead_code)]` items, and tighten CI lint gates (`clippy -D warnings`, ESLint/Prettier).
-3. **Sync Engine Roadmap** (see [features.en.md](features.en.md) and [ROADMAP.md](ROADMAP.md)):
-   - Add live integration test matrices against real MySQL / PostgreSQL instances (permissions, disconnects, implicit DDL commits, charsets/timezones/precision);
-   - Implement keyset-paginated streaming sync for tables exceeding 100,000 rows;
-   - Support custom CA / client mTLS certificates and signed auto-updating releases.
+3. **Release Signing, Auto-Updater & Integration Testing** (see [features.en.md](features.en.md) and [ROADMAP.md](ROADMAP.md)):
+   - Large-table Keyset streaming sync, multi-engine custom CA/mTLS, Windows `ssh-agent`, `tauri-plugin-updater`, and bilingual diagnostics are implemented;
+   - Configure the following optional GitHub repository Secrets to activate signed auto-updates and native installer signing (unsigned community builds continue working when unset):
+     - Tauri Updater Signing: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `TAURI_SIGNING_PUBLIC_KEY` (auto-generates `.sig` bundles & `latest.json`)
+     - Windows Authenticode Signing: `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`
+     - macOS Developer ID Signing & Notarization: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
+   - Next: add live integration test matrices against real MySQL / PostgreSQL / Redis instances and split large modules.

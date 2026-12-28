@@ -217,8 +217,8 @@ export function SyncPreviewModal({
                 </span>
                 <span>
                   {tr(
-                    "单表上限 100,000 行，超限阻止执行；首张失败后停止后续表。已完成的表不会整体回滚。",
-                    "Limit: 100,000 rows per table (exceeding blocks execution). Stops on first failed table; completed tables are not rolled back.",
+                    "≤100,000 行采用内存全量比对预览；超过 100,000 行的有主键大表自动切入 Keyset 主键游标流式同步（8 MiB 字节级内存预算）。首张失败后停止后续表。",
+                    "Tables ≤100,000 rows use full in-memory diff preview; larger tables with a primary key automatically switch to Keyset streaming sync (8 MiB memory budget). Stops on first failed table.",
                   )}
                 </span>
                 <span>
@@ -437,6 +437,11 @@ export function SyncPreviewModal({
                                       {locale === "en"
                                         ? `Unchanged ${p.unchangedRows.toLocaleString()} rows`
                                         : `未变 ${p.unchangedRows.toLocaleString()} 行`}
+                                    </span>
+                                  )}
+                                  {p.streaming && (
+                                    <span className="badge badge-active" title={tr("大表 Keyset 主键游标流式同步（预览仅展示前 120 条示例 SQL，执行时流式写入全部数据）", "Large-table Keyset streaming sync (preview shows first 120 sample SQL statements; execution streams all rows within memory budget)")}>
+                                      {tr("Keyset 流式大表", "Keyset Streaming")}
                                     </span>
                                   )}
                                 </div>

@@ -5309,3 +5309,24 @@ tbody tr:hover td {
   border-color: #334155;
   color: #e2e8f0;
 }
+
+/* 应用更新检查弹窗 */
+.update-notes-box {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle, #f8fafc);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+:root[data-theme="dark"] .update-notes-box {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}

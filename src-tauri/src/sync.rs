@@ -51,10 +51,20 @@ pub fn sync_cancel() -> bool {
   }
 }
 
-/// 单次同步单表最多搬运的行数（防止误触大表）
+/// 单次同步单表内存直比模式行数阈值；超过后有主键的表自动切入 Keyset 主键游标流式同步
 pub(crate) const MAX_SYNC_ROWS: i64 = 100_000;
 /// 分批插入的行数
 const INSERT_CHUNK_SIZE: usize = 200;
+/// 流式同步默认单页游标读取行数
+const STREAM_DEFAULT_PAGE_ROWS: usize = 1_000;
+/// 流式同步动态缩容下限（超宽表时保证每页至少推进一定行数）
+const STREAM_MIN_PAGE_ROWS: usize = 50;
+/// 流式同步字节级内存预算（8 MiB）：用于自适应调整页大小与 DML 批次刷盘阈值
+const STREAM_MEMORY_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+/// 流式同步预览保留的示例 DML 语句条数上限（避免前端渲染超大 DOM 卡顿/OOM）
+const STREAM_PREVIEW_SAMPLE_SQL: usize = 120;
+/// 主键批量反查单次最大 Key 数
+const PK_LOOKUP_CHUNK_SIZE: usize = 250;
 /// 预览 / 预检并发规划表数上限（复用连接池，避免压垮目标库）
 const SYNC_PLAN_CONCURRENCY: usize = 6;
 
@@ -1693,6 +1703,7 @@ pub(crate) async fn fetch_rows_page(
   }
 }
 
+#[cfg(test)]
 pub(crate) async fn fetch_rows(
   cfg: &ConnectionConfig,
   handle: &SyncHandle,
@@ -2223,6 +2234,44 @@ pub async fn sync_run(
     emit_progress(&app, p);
 
     let outcome = async {
+      // 大表 Keyset 流式同步路径：先执行结构 DDL，再按主键游标与字节预算分块流式写入
+      if plan.streaming {
+        let ddl_sqls: Vec<String> = plan
+          .all_sql
+          .iter()
+          .take_while(|sql| {
+            let u = sql.trim_start().to_ascii_uppercase();
+            u.starts_with("CREATE ") || u.starts_with("ALTER ")
+          })
+          .cloned()
+          .collect();
+        if !ddl_sqls.is_empty() {
+          execute_sql_batch(&target, &tgt, &ddl_sqls, Some((&app, table.as_str(), idx, total_tables)))
+            .await?;
+        }
+        let target_table = if target.kind == DbKind::Postgres { base_table_name(table) } else { table.as_str() };
+        let stream_stats = run_streaming_table_sync(
+          &source,
+          &target,
+          &config,
+          table,
+          target_table,
+          &src,
+          &tgt,
+          &plan.streaming_pk,
+          !plan.will_create_table,
+          STREAM_MEMORY_BUDGET_BYTES,
+          StreamingMode::Execute {
+            progress: Some((&app, table.as_str(), idx, total_tables)),
+            check_cancel: true,
+          },
+        )
+        .await?;
+        let total_changed = stream_stats.new_rows + stream_stats.updated_rows + stream_stats.deleted_rows;
+        let skipped = ddl_sqls.is_empty() && total_changed == 0;
+        return Ok((total_changed, skipped));
+      }
+
       // 与预览同一代码路径生成计划，保证「所见即所得」
       // 无任何变化：直接跳过，不进入执行阶段（也不推送 sql 进度）
       if plan.all_sql.iter().all(|s| s.trim().is_empty()) {
@@ -2405,6 +2454,41 @@ pub(crate) async fn execute_scheduled_sync(
     };
 
     let outcome = async {
+      if plan.streaming {
+        let ddl_sqls: Vec<String> = plan
+          .all_sql
+          .iter()
+          .take_while(|sql| {
+            let u = sql.trim_start().to_ascii_uppercase();
+            u.starts_with("CREATE ") || u.starts_with("ALTER ")
+          })
+          .cloned()
+          .collect();
+        if !ddl_sqls.is_empty() {
+          execute_sql_batch(&target, &tgt, &ddl_sqls, None).await?;
+        }
+        let target_table = if target.kind == DbKind::Postgres { base_table_name(table) } else { table.as_str() };
+        let stream_stats = run_streaming_table_sync(
+          &source,
+          &target,
+          config,
+          table,
+          target_table,
+          &src,
+          &tgt,
+          &plan.streaming_pk,
+          !plan.will_create_table,
+          STREAM_MEMORY_BUDGET_BYTES,
+          StreamingMode::Execute {
+            progress: None,
+            check_cancel: true,
+          },
+        )
+        .await?;
+        let total_changed = stream_stats.new_rows + stream_stats.updated_rows + stream_stats.deleted_rows;
+        let skipped = ddl_sqls.is_empty() && total_changed == 0;
+        return Ok((total_changed, skipped));
+      }
       if plan.all_sql.iter().all(|s| s.trim().is_empty()) {
         return Ok((0usize, true));
       }
@@ -2739,6 +2823,12 @@ pub struct SyncPreview {
   pub unchanged_rows: usize,
   pub warnings: Vec<String>,
   pub fingerprint: String,
+  /// 是否启用大表 Keyset 主键游标流式同步（超过 10 万行时自动启用，all_sql 仅保留前 120 条示例）
+  #[serde(default)]
+  pub streaming: bool,
+  /// 流式同步使用的主键游标列
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub streaming_pk: Vec<String>,
 }
 
 fn validate_preview(plans: &[SyncPreview], expected: &[SyncPreview], confirm_destructive: bool) -> Result<(), String> {
@@ -2844,6 +2934,533 @@ fn sync_structure_enabled(config: &SyncConfig) -> bool {
   config.sync_mode != "data"
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// 大表 Keyset 主键游标流式同步引擎（字节级内存预算 + 单/复合主键 + MySQL/PG/SQLite）
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// 估算单条 JSON 行的堆内存占用（字节），用于流式同步的字节级内存预算控制
+fn estimate_json_bytes(v: &serde_json::Value) -> usize {
+  match v {
+    serde_json::Value::Null => 8,
+    serde_json::Value::Bool(_) => 8,
+    serde_json::Value::Number(_) => 16,
+    serde_json::Value::String(s) => 24 + s.len(),
+    serde_json::Value::Array(arr) => 24 + arr.iter().map(estimate_json_bytes).sum::<usize>(),
+    serde_json::Value::Object(map) => {
+      32 + map
+        .iter()
+        .map(|(k, val)| 24 + k.len() + estimate_json_bytes(val))
+        .sum::<usize>()
+    }
+  }
+}
+
+/// 构造字典序 Keyset 游标条件：
+/// 单主键：`k0 > v0`
+/// 复合主键：`(k0 > v0) OR (k0 = v0 AND k1 > v1) OR ...`（跨 MySQL/PostgreSQL/SQLite 通用）
+fn build_keyset_where_clause(kind: DbKind, pk: &[String], last_key: &[serde_json::Value]) -> String {
+  let mut branches = Vec::with_capacity(pk.len());
+  for i in 0..pk.len() {
+    let mut parts = Vec::with_capacity(i + 1);
+    for j in 0..i {
+      parts.push(format!(
+        "{} = {}",
+        quote_ident(kind, &pk[j]),
+        sql_literal(&last_key[j], kind)
+      ));
+    }
+    parts.push(format!(
+      "{} > {}",
+      quote_ident(kind, &pk[i]),
+      sql_literal(&last_key[i], kind)
+    ));
+    branches.push(format!("({})", parts.join(" AND ")));
+  }
+  branches.join(" OR ")
+}
+
+fn build_keyset_order_by(kind: DbKind, pk: &[String]) -> String {
+  pk.iter()
+    .map(|col| format!("{} ASC", quote_ident(kind, col)))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+fn build_pk_batch_where_clause(
+  kind: DbKind,
+  pk: &[String],
+  keys: &[Vec<serde_json::Value>],
+) -> String {
+  if pk.len() == 1 {
+    let vals = keys
+      .iter()
+      .map(|k| sql_literal(&k[0], kind))
+      .collect::<Vec<_>>()
+      .join(", ");
+    format!("{} IN ({})", quote_ident(kind, &pk[0]), vals)
+  } else {
+    let clauses = keys
+      .iter()
+      .map(|k| {
+        let cond = pk
+          .iter()
+          .enumerate()
+          .map(|(i, col)| format!("{} = {}", quote_ident(kind, col), sql_literal(&k[i], kind)))
+          .collect::<Vec<_>>()
+          .join(" AND ");
+        format!("({cond})")
+      })
+      .collect::<Vec<_>>()
+      .join(" OR ");
+    clauses
+  }
+}
+
+fn extract_pk_values(
+  row: &serde_json::Value,
+  pk: &[String],
+  table: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+  let obj = row
+    .as_object()
+    .ok_or_else(|| format!("表 {table} 存在无效数据行"))?;
+  let mut vals = Vec::with_capacity(pk.len());
+  for col in pk {
+    let val = obj
+      .get(col)
+      .ok_or_else(|| format!("表 {table} 缺少主键列 {col}，无法使用 Keyset 游标流式同步"))?;
+    if val.is_null() {
+      return Err(format!(
+        "表 {table} 主键列 {col} 含 NULL 值，无法安全执行 Keyset 游标流式同步"
+      ));
+    }
+    vals.push(val.clone());
+  }
+  Ok(vals)
+}
+
+async fn run_select_rows_for_sync(
+  cfg: &ConnectionConfig,
+  handle: &SyncHandle,
+  sql: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+  match (cfg.kind, handle) {
+    (k, SyncHandle::MySql { pool, .. }) if k.is_mysql_compatible() => {
+      let rows = sqlx::query(sql)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("流式读取 MySQL 数据失败: {e}"))?;
+      mysql_rows_to_json(rows)
+    }
+    (DbKind::Postgres, SyncHandle::Postgres { pool, .. }) => {
+      let rows = sqlx::query(sql)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("流式读取 PostgreSQL 数据失败: {e}"))?;
+      postgres_rows_to_json(rows)
+    }
+    (DbKind::Sqlite, SyncHandle::Sqlite) => {
+      let cfg = cfg.clone();
+      let sql = sql.to_string();
+      tokio::task::spawn_blocking(move || {
+        let conn = open_sqlite(&cfg)?;
+        let mut stmt = conn
+          .prepare(&sql)
+          .map_err(|e| format!("流式读取 SQLite 数据失败: {e}"))?;
+        let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let mut rows = stmt
+          .query([])
+          .map_err(|e| format!("流式读取 SQLite 数据失败: {e}"))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows
+          .next()
+          .map_err(|e| format!("流式读取 SQLite 数据失败: {e}"))?
+        {
+          let mut map = serde_json::Map::new();
+          for (i, name) in names.iter().enumerate() {
+            let val = match row.get_ref(i).map_err(|e| format!("读取单元格失败: {e}"))? {
+              ValueRef::Null => serde_json::Value::Null,
+              ValueRef::Integer(n) => serde_json::Value::Number(n.into()),
+              ValueRef::Real(f) => serde_json::Number::from_f64(f)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| format!("SQLite 列 {name} 含非有限浮点数，无法安全同步"))?,
+              ValueRef::Text(t) => {
+                serde_json::Value::String(String::from_utf8_lossy(t).into_owned())
+              }
+              ValueRef::Blob(_) => {
+                return Err(format!(
+                  "SQLite 列 {name} 含二进制数据，当前同步不支持无损搬运，已阻止同步"
+                ));
+              }
+            };
+            map.insert(name.clone(), val);
+          }
+          out.push(serde_json::Value::Object(map));
+        }
+        Ok(out)
+      })
+      .await
+      .map_err(|e| format!("SQLite 任务失败: {e}"))?
+    }
+    _ => Err("连接类型与句柄不匹配".into()),
+  }
+}
+
+async fn table_ident_for_read(
+  cfg: &ConnectionConfig,
+  handle: &SyncHandle,
+  table: &str,
+) -> Result<String, String> {
+  match (cfg.kind, handle) {
+    (k, SyncHandle::MySql { pool, .. }) if k.is_mysql_compatible() => {
+      let (database, table_name) = mysql_table_ref_for_read(cfg, table, pool).await?;
+      Ok(mysql_table_ident(&database, &table_name))
+    }
+    (DbKind::Postgres, SyncHandle::Postgres { .. }) => {
+      let (schema, table_name) = split_qualified_table(table).unwrap_or(("public", table));
+      Ok(format!(
+        r#""{}"."{}""#,
+        schema.replace('"', "\"\""),
+        table_name.replace('"', "\"\"")
+      ))
+    }
+    (DbKind::Sqlite, SyncHandle::Sqlite) => Ok(quote_ident(DbKind::Sqlite, base_table_name(table))),
+    _ => Err("连接类型与句柄不匹配".into()),
+  }
+}
+
+async fn fetch_keyset_page(
+  cfg: &ConnectionConfig,
+  handle: &SyncHandle,
+  table: &str,
+  select_cols: Option<&[String]>,
+  pk: &[String],
+  after_key: Option<&[serde_json::Value]>,
+  limit: usize,
+) -> Result<Vec<serde_json::Value>, String> {
+  let table_ident = table_ident_for_read(cfg, handle, table).await?;
+  let proj = match select_cols {
+    Some(cols) if !cols.is_empty() => cols
+      .iter()
+      .map(|c| quote_ident(cfg.kind, c))
+      .collect::<Vec<_>>()
+      .join(", "),
+    _ => "*".to_string(),
+  };
+  let where_sql = match after_key {
+    Some(key) => format!(" WHERE {}", build_keyset_where_clause(cfg.kind, pk, key)),
+    None => String::new(),
+  };
+  let order_sql = build_keyset_order_by(cfg.kind, pk);
+  let sql = format!("SELECT {proj} FROM {table_ident}{where_sql} ORDER BY {order_sql} LIMIT {limit}");
+  run_select_rows_for_sync(cfg, handle, &sql).await
+}
+
+async fn fetch_rows_by_pks(
+  cfg: &ConnectionConfig,
+  handle: &SyncHandle,
+  table: &str,
+  select_cols: Option<&[String]>,
+  pk: &[String],
+  keys: &[Vec<serde_json::Value>],
+) -> Result<Vec<serde_json::Value>, String> {
+  if keys.is_empty() {
+    return Ok(Vec::new());
+  }
+  let table_ident = table_ident_for_read(cfg, handle, table).await?;
+  let proj = match select_cols {
+    Some(cols) if !cols.is_empty() => cols
+      .iter()
+      .map(|c| quote_ident(cfg.kind, c))
+      .collect::<Vec<_>>()
+      .join(", "),
+    _ => "*".to_string(),
+  };
+  let mut all = Vec::with_capacity(keys.len());
+  for chunk in keys.chunks(PK_LOOKUP_CHUNK_SIZE) {
+    let where_sql = build_pk_batch_where_clause(cfg.kind, pk, chunk);
+    let sql = format!("SELECT {proj} FROM {table_ident} WHERE {where_sql}");
+    let part = run_select_rows_for_sync(cfg, handle, &sql).await?;
+    all.extend(part);
+  }
+  Ok(all)
+}
+
+#[derive(Default)]
+struct StreamingSyncStats {
+  source_row_count: usize,
+  new_rows: usize,
+  updated_rows: usize,
+  unchanged_rows: usize,
+  deleted_rows: usize,
+  sample_sqls: Vec<String>,
+  chunks_flushed: usize,
+}
+
+enum StreamingMode<'a> {
+  Preview {
+    sample_limit: usize,
+    fingerprint: &'a mut ring::digest::Context,
+  },
+  Execute {
+    progress: Option<(&'a tauri::AppHandle, &'a str, usize, usize)>,
+    check_cancel: bool,
+  },
+}
+
+fn hash_stream_rows(rows: &[serde_json::Value], fingerprint: &mut ring::digest::Context) -> Result<(), String> {
+  fingerprint.update(&(rows.len() as u64).to_le_bytes());
+  for row in rows {
+    let encoded = serde_json::to_string(row).map_err(|e| e.to_string())?;
+    fingerprint.update(&(encoded.len() as u64).to_le_bytes());
+    fingerprint.update(encoded.as_bytes());
+  }
+  Ok(())
+}
+
+/// 大表 Keyset 游标流式同步核心执行器：
+/// - 严格受 `memory_budget_bytes` 字节预算约束，按行宽自适应调整每页行数并按字节阈值分批刷盘；
+/// - 预览模式与执行模式共用同一游标算法，预览时实时累计 SHA-256 指纹与精确变更行数并仅保留有限示例 SQL；
+/// - 执行模式每块之间检查取消标记并上报进度。
+#[allow(clippy::too_many_arguments)]
+async fn run_streaming_table_sync(
+  source: &ConnectionConfig,
+  target: &ConnectionConfig,
+  config: &SyncConfig,
+  table: &str,
+  target_table: &str,
+  src: &SyncHandle,
+  tgt_handle: &SyncHandle,
+  pk: &[String],
+  target_exists: bool,
+  memory_budget_bytes: usize,
+  mut mode: StreamingMode<'_>,
+) -> Result<StreamingSyncStats, String> {
+  let budget = memory_budget_bytes.max(1024);
+  let mut stats = StreamingSyncStats::default();
+  let mut page_rows = STREAM_DEFAULT_PAGE_ROWS;
+  let mut pending_sqls: Vec<String> = Vec::new();
+  let mut pending_bytes: usize = 0;
+
+  let flush_chunk = |pending: &mut Vec<String>,
+                         pbytes: &mut usize,
+                         stats: &mut StreamingSyncStats,
+                         mode: &mut StreamingMode<'_>| {
+    let batch = std::mem::take(pending);
+    *pbytes = 0;
+    if batch.is_empty() {
+      return None;
+    }
+    stats.chunks_flushed += 1;
+    match mode {
+      StreamingMode::Preview { sample_limit, .. } => {
+        for sql in batch {
+          if stats.sample_sqls.len() < *sample_limit {
+            stats.sample_sqls.push(sql);
+          } else {
+            break;
+          }
+        }
+        None
+      }
+      StreamingMode::Execute { .. } => Some(batch),
+    }
+  };
+
+  // 清空模式：先发出 DELETE FROM target
+  if config.truncate_target && target_exists {
+    let del_all = format!("DELETE FROM {};", table_ident_for_write(target, table)?);
+    match &mut mode {
+      StreamingMode::Preview { sample_limit, .. } => {
+        if stats.sample_sqls.len() < *sample_limit {
+          stats.sample_sqls.push(del_all);
+        }
+      }
+      StreamingMode::Execute { progress, .. } => {
+        execute_sql_batch(target, tgt_handle, &[del_all], *progress).await?;
+      }
+    }
+  }
+
+  // Pass 1：按主键 Keyset 游标流式扫描源表
+  let mut cursor: Option<Vec<serde_json::Value>> = None;
+  loop {
+    if let StreamingMode::Execute { check_cancel: true, .. } = mode {
+      if SYNC_CANCELLED.load(Ordering::Acquire) {
+        return Err("同步任务已取消（已完成前置批次写入）".into());
+      }
+    }
+
+    let requested_rows = page_rows;
+    let page = fetch_keyset_page(source, src, table, None, pk, cursor.as_deref(), requested_rows).await?;
+    if page.is_empty() {
+      break;
+    }
+
+    let page_len = page.len();
+    stats.source_row_count += page_len;
+    let last_pk = extract_pk_values(&page[page_len - 1], pk, table)?;
+    let page_bytes: usize = page.iter().map(estimate_json_bytes).sum();
+
+    if let StreamingMode::Preview { fingerprint, .. } = &mut mode {
+      hash_stream_rows(&page, fingerprint)?;
+    }
+
+    let chunk_sqls = if config.truncate_target || !target_exists {
+      if config.truncate_target || config.insert_new {
+        stats.new_rows += page_len;
+        generate_insert_sql(target, table, &page, &[])?
+      } else {
+        Vec::new()
+      }
+    } else {
+      let mut page_keys = Vec::with_capacity(page_len);
+      for row in &page {
+        page_keys.push(extract_pk_values(row, pk, table)?);
+      }
+      let mut matched_target =
+        fetch_rows_by_pks(target, tgt_handle, target_table, None, pk, &page_keys).await?;
+      if let StreamingMode::Preview { fingerprint, .. } = &mut mode {
+        matched_target.sort_by_cached_key(|r| r.to_string());
+        hash_stream_rows(&matched_target, fingerprint)?;
+      }
+      let diff = generate_data_sql(
+        target,
+        table,
+        &page,
+        &matched_target,
+        pk,
+        &DataSyncOpts {
+          insert_new: config.insert_new,
+          update_changed: config.update_changed,
+          delete_extra: false,
+        },
+      )?;
+      stats.new_rows += diff.new_rows;
+      stats.updated_rows += diff.updated_rows;
+      stats.unchanged_rows += diff.unchanged_rows;
+      diff.sqls
+    };
+
+    for sql in chunk_sqls {
+      pending_bytes += sql.len() + 32;
+      pending_sqls.push(sql);
+      if pending_sqls.len() >= INSERT_CHUNK_SIZE || pending_bytes >= budget {
+        if let Some(batch) = flush_chunk(&mut pending_sqls, &mut pending_bytes, &mut stats, &mut mode) {
+          let prog = match mode {
+            StreamingMode::Execute { progress, .. } => progress,
+            _ => None,
+          };
+          execute_sql_batch(target, tgt_handle, &batch, prog).await?;
+        }
+      }
+    }
+
+    // 根据本页实际平均行宽动态调整下一页行数，确保常驻内存严格控制在字节预算内
+    if page_bytes > 0 {
+      let avg_row = (page_bytes / page_len).max(64);
+      page_rows = ((budget / 2) / avg_row).clamp(STREAM_MIN_PAGE_ROWS, STREAM_DEFAULT_PAGE_ROWS);
+    }
+    cursor = Some(last_pk);
+    if page_len < requested_rows {
+      break;
+    }
+  }
+
+  // 刷出 Pass 1 残留批次
+  if let Some(batch) = flush_chunk(&mut pending_sqls, &mut pending_bytes, &mut stats, &mut mode) {
+    let prog = match mode {
+      StreamingMode::Execute { progress, .. } => progress,
+      _ => None,
+    };
+    execute_sql_batch(target, tgt_handle, &batch, prog).await?;
+  }
+
+  // Pass 2（仅当启用 delete_extra 且非清空模式时）：按主键游标流式扫描目标表 PK，删除源表不存在的多余行
+  if target_exists && !config.truncate_target && config.delete_extra {
+    let mut tgt_cursor: Option<Vec<serde_json::Value>> = None;
+    let pk_page_size = STREAM_DEFAULT_PAGE_ROWS;
+    loop {
+      if let StreamingMode::Execute { check_cancel: true, .. } = mode {
+        if SYNC_CANCELLED.load(Ordering::Acquire) {
+          return Err("同步任务已取消（已完成前置批次写入）".into());
+        }
+      }
+      let tgt_pk_rows = fetch_keyset_page(
+        target,
+        tgt_handle,
+        target_table,
+        Some(pk),
+        pk,
+        tgt_cursor.as_deref(),
+        pk_page_size,
+      )
+      .await?;
+      if tgt_pk_rows.is_empty() {
+        break;
+      }
+      let page_len = tgt_pk_rows.len();
+      let last_pk = extract_pk_values(&tgt_pk_rows[page_len - 1], pk, target_table)?;
+      let mut keys = Vec::with_capacity(page_len);
+      for row in &tgt_pk_rows {
+        keys.push(extract_pk_values(row, pk, target_table)?);
+      }
+      let existing_src_rows = fetch_rows_by_pks(source, src, table, Some(pk), pk, &keys).await?;
+      let src_key_set: HashSet<String> = existing_src_rows
+        .iter()
+        .filter_map(|r| r.as_object().map(|o| pk_key_of(pk, o)))
+        .collect();
+      let extra_rows: Vec<&serde_json::Value> = tgt_pk_rows
+        .iter()
+        .filter(|r| {
+          r.as_object()
+            .map(|o| !src_key_set.contains(&pk_key_of(pk, o)))
+            .unwrap_or(false)
+        })
+        .collect();
+
+      if !extra_rows.is_empty() {
+        stats.deleted_rows += extra_rows.len();
+        if let StreamingMode::Preview { fingerprint, .. } = &mut mode {
+          let owned: Vec<serde_json::Value> = extra_rows.iter().map(|r| (*r).clone()).collect();
+          hash_stream_rows(&owned, fingerprint)?;
+        }
+        let del_sqls = generate_delete_sql(target, table, pk, &extra_rows)?;
+        for sql in del_sqls {
+          pending_bytes += sql.len() + 32;
+          pending_sqls.push(sql);
+          if pending_sqls.len() >= INSERT_CHUNK_SIZE || pending_bytes >= budget {
+            if let Some(batch) =
+              flush_chunk(&mut pending_sqls, &mut pending_bytes, &mut stats, &mut mode)
+            {
+              let prog = match mode {
+                StreamingMode::Execute { progress, .. } => progress,
+                _ => None,
+              };
+              execute_sql_batch(target, tgt_handle, &batch, prog).await?;
+            }
+          }
+        }
+      }
+
+      tgt_cursor = Some(last_pk);
+      if page_len < pk_page_size {
+        break;
+      }
+    }
+
+    if let Some(batch) = flush_chunk(&mut pending_sqls, &mut pending_bytes, &mut stats, &mut mode) {
+      let prog = match mode {
+        StreamingMode::Execute { progress, .. } => progress,
+        _ => None,
+      };
+      execute_sql_batch(target, tgt_handle, &batch, prog).await?;
+    }
+  }
+
+  Ok(stats)
+}
+
 /// 生成单表完整同步计划（单元测试直接调用的无缓存入口）
 #[cfg(test)]
 async fn build_table_plan(
@@ -2868,6 +3485,34 @@ async fn build_table_plan_with_meta(
   tgt_handle: &SyncHandle,
   src_meta: Option<&TableMeta>,
   tgt_meta: Option<&TableMeta>,
+) -> Result<SyncPreview, String> {
+  build_table_plan_with_limits(
+    source,
+    target,
+    config,
+    table,
+    src,
+    tgt_handle,
+    src_meta,
+    tgt_meta,
+    MAX_SYNC_ROWS,
+    STREAM_MEMORY_BUDGET_BYTES,
+  )
+  .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_table_plan_with_limits(
+  source: &ConnectionConfig,
+  target: &ConnectionConfig,
+  config: &SyncConfig,
+  table: &str,
+  src: &SyncHandle,
+  tgt_handle: &SyncHandle,
+  src_meta: Option<&TableMeta>,
+  tgt_meta: Option<&TableMeta>,
+  stream_row_threshold: i64,
+  stream_memory_budget_bytes: usize,
 ) -> Result<SyncPreview, String> {
   let target_table = if target.kind == DbKind::Postgres { base_table_name(table) } else { table };
 
@@ -2967,6 +3612,9 @@ async fn build_table_plan_with_meta(
   let mut target_row_count: i64 = 0;
   let (mut source_row_count, mut new_rows, mut updated_rows, mut unchanged_rows, mut deleted_rows) =
     (0, 0, 0, 0, 0);
+  let mut streaming = false;
+  let mut streaming_pk: Vec<String> = Vec::new();
+  let src_pk: Vec<String> = src_cols.iter().filter(|c| c.is_pk).map(|c| c.name.clone()).collect();
   if !sync_data_enabled(config) {
     if exists {
       target_row_count = count_target_rows(target, tgt_handle, target_table).await?;
@@ -3012,56 +3660,124 @@ async fn build_table_plan_with_meta(
       }
     }
 
-    // 源表与目标表数据并发拉取（省去额外 SELECT COUNT(*) 全表扫描）
-    let (raw_source_rows, raw_target_rows) = if exists {
+    // 先检查表规模：超过单表内存阈值时自动切换为 Keyset 主键游标流式同步（字节级内存预算）
+    let (src_cnt, tgt_cnt) = if exists {
       tokio::try_join!(
-        fetch_sync_rows_raw(source, src, table),
-        fetch_sync_rows_raw(target, tgt_handle, target_table),
+        count_target_rows(source, src, table),
+        count_target_rows(target, tgt_handle, target_table),
       )?
     } else {
-      (fetch_sync_rows_raw(source, src, table).await?, vec![])
+      (count_target_rows(source, src, table).await?, 0)
     };
-    let source_rows = sort_and_hash_rows(raw_source_rows, table, &mut fingerprint)?;
-    let target_rows = sort_and_hash_rows(raw_target_rows, target_table, &mut fingerprint)?;
-    source_row_count = source_rows.len();
-    target_row_count = target_rows.len() as i64;
 
-    if config.truncate_target {
-      // 清空后全量插入：不再与存量对比（避免未变化行缺失 INSERT 导致丢数据）
-      if exists {
-        all_sql.push(format!("DELETE FROM {};", table_ident_for_write(target, table)?));
-        deleted_rows = target_row_count as usize;
+    if src_cnt > stream_row_threshold || tgt_cnt > stream_row_threshold {
+      let cursor_pk = if exists && !pk.is_empty() {
+        pk.clone()
+      } else {
+        src_pk.clone()
+      };
+      if cursor_pk.is_empty() {
+        return Err(format!(
+          "表 {table} 超过单表 {stream_row_threshold} 行且缺少主键，无法启用 Keyset 主键游标流式同步；请先为该表添加主键"
+        ));
       }
-      warnings.push(format!("将清空目标表 {table} 的 {target_row_count} 行，并用源表 {source_row_count} 行全量替换。"));
-      all_sql.extend(generate_insert_sql(target, table, &source_rows, &[])?);
-      new_rows = source_row_count;
-    } else if !exists || pk.is_empty() {
-      // 目标表将新建 / 无主键：无法逐行匹配，源数据全部作为新增
-      if config.insert_new {
-        all_sql.extend(generate_insert_sql(target, table, &source_rows, &[])?);
-        new_rows = source_row_count;
+      streaming = true;
+      streaming_pk = cursor_pk.clone();
+      target_row_count = tgt_cnt;
+      fingerprint.update(b"STREAMING_V1");
+      fingerprint.update(&src_cnt.to_le_bytes());
+      fingerprint.update(&tgt_cnt.to_le_bytes());
+
+      let s_stats = run_streaming_table_sync(
+        source,
+        target,
+        config,
+        table,
+        target_table,
+        src,
+        tgt_handle,
+        &cursor_pk,
+        exists,
+        stream_memory_budget_bytes,
+        StreamingMode::Preview {
+          sample_limit: STREAM_PREVIEW_SAMPLE_SQL,
+          fingerprint: &mut fingerprint,
+        },
+      )
+      .await?;
+
+      source_row_count = s_stats.source_row_count;
+      new_rows = s_stats.new_rows;
+      updated_rows = s_stats.updated_rows;
+      unchanged_rows = s_stats.unchanged_rows;
+      deleted_rows = if config.truncate_target && exists {
+        tgt_cnt as usize
+      } else {
+        s_stats.deleted_rows
+      };
+      all_sql.extend(s_stats.sample_sqls);
+
+      if config.truncate_target {
+        warnings.push(format!(
+          "将清空目标表 {table} 的 {target_row_count} 行，并用源表 {source_row_count} 行按 Keyset 游标流式全量替换。"
+        ));
+      } else if deleted_rows > 0 {
+        warnings.push(format!(
+          "将删除目标表 {table} 中源表不存在的 {deleted_rows} 行（流式分块执行）。"
+        ));
       }
     } else {
-      // 目标表存在且有主键：按主键对比源/目标数据
-      let result = generate_data_sql(
-        target,
-        table,
-        &source_rows,
-        &target_rows,
-        &pk,
-        &DataSyncOpts {
-          insert_new: config.insert_new,
-          update_changed: config.update_changed,
-          delete_extra: config.delete_extra,
-        },
-      )?;
-      all_sql.extend(result.sqls);
-      new_rows = result.new_rows;
-      updated_rows = result.updated_rows;
-      unchanged_rows = result.unchanged_rows;
-      deleted_rows = result.deleted_rows;
-      if deleted_rows > 0 {
-        warnings.push(format!("将删除目标表 {table} 中源表不存在的 {deleted_rows} 行。"));
+      // 小中型表：源表与目标表数据并发拉取（全量内存精确对比 + 完整 SQL 预览）
+      let (raw_source_rows, raw_target_rows) = if exists {
+        tokio::try_join!(
+          fetch_sync_rows_raw(source, src, table),
+          fetch_sync_rows_raw(target, tgt_handle, target_table),
+        )?
+      } else {
+        (fetch_sync_rows_raw(source, src, table).await?, vec![])
+      };
+      let source_rows = sort_and_hash_rows(raw_source_rows, table, &mut fingerprint)?;
+      let target_rows = sort_and_hash_rows(raw_target_rows, target_table, &mut fingerprint)?;
+      source_row_count = source_rows.len();
+      target_row_count = target_rows.len() as i64;
+
+      if config.truncate_target {
+        // 清空后全量插入：不再与存量对比（避免未变化行缺失 INSERT 导致丢数据）
+        if exists {
+          all_sql.push(format!("DELETE FROM {};", table_ident_for_write(target, table)?));
+          deleted_rows = target_row_count as usize;
+        }
+        warnings.push(format!("将清空目标表 {table} 的 {target_row_count} 行，并用源表 {source_row_count} 行全量替换。"));
+        all_sql.extend(generate_insert_sql(target, table, &source_rows, &[])?);
+        new_rows = source_row_count;
+      } else if !exists || pk.is_empty() {
+        // 目标表将新建 / 无主键：无法逐行匹配，源数据全部作为新增
+        if config.insert_new {
+          all_sql.extend(generate_insert_sql(target, table, &source_rows, &[])?);
+          new_rows = source_row_count;
+        }
+      } else {
+        // 目标表存在且有主键：按主键对比源/目标数据
+        let result = generate_data_sql(
+          target,
+          table,
+          &source_rows,
+          &target_rows,
+          &pk,
+          &DataSyncOpts {
+            insert_new: config.insert_new,
+            update_changed: config.update_changed,
+            delete_extra: config.delete_extra,
+          },
+        )?;
+        all_sql.extend(result.sqls);
+        new_rows = result.new_rows;
+        updated_rows = result.updated_rows;
+        unchanged_rows = result.unchanged_rows;
+        deleted_rows = result.deleted_rows;
+        if deleted_rows > 0 {
+          warnings.push(format!("将删除目标表 {table} 中源表不存在的 {deleted_rows} 行。"));
+        }
       }
     }
   }
@@ -3078,6 +3794,8 @@ async fn build_table_plan_with_meta(
     unchanged_rows,
     warnings,
     fingerprint: hex::encode(fingerprint.finish()),
+    streaming,
+    streaming_pk,
   })
 }
 

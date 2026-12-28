@@ -1,11 +1,13 @@
 {
   "identifier": "default",
-  "description": "LazyDBA（懒人DBA）默认能力集",
+  "description": "LazyDBA (懒人DBA) default capabilities",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "opener:default",
     "dialog:default",
-    "fs:default"
+    "fs:default",
+    "process:default",
+    "updater:default"
   ]
 }

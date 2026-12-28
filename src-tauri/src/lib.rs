@@ -38,6 +38,101 @@ use sync::{sync_cancel, sync_delete, sync_history_clear, sync_history_list, sync
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
 
+/// 返回当前应用版本号
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LatestReleaseInfo {
+    current_version: String,
+    latest_version: String,
+    has_update: bool,
+    release_url: String,
+    notes: String,
+    published_at: String,
+}
+
+fn compare_semver_newer(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let a = parse(latest);
+    let b = parse(current);
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = *a.get(i).unwrap_or(&0);
+        let bv = *b.get(i).unwrap_or(&0);
+        if av != bv {
+            return av > bv;
+        }
+    }
+    false
+}
+
+/// 查询 GitHub Releases 最新版本（供未签名社区版在未配置签名公钥时回退检查更新）
+#[tauri::command]
+async fn app_check_github_release() -> Result<LatestReleaseInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent(format!("LazyDBA/{current}"))
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+    let resp = client
+        .get("https://api.github.com/repos/zxp841103-design/LazyDBA/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 GitHub Releases: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub Releases 返回 HTTP {}", resp.status()));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Release 信息失败: {e}"))?;
+    let tag = body
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let release_url = body
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/zxp841103-design/LazyDBA/releases")
+        .to_string();
+    let notes = body
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let published_at = body
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let has_update = !latest.is_empty() && compare_semver_newer(&latest, &current);
+    Ok(LatestReleaseInfo {
+        current_version: current,
+        latest_version: if latest.is_empty() { tag } else { latest },
+        has_update,
+        release_url,
+        notes,
+        published_at,
+    })
+}
+
 /// 连通性自检命令
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -266,6 +361,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // 初始化连接配置持久化存储（自动兼容迁移旧目录）
             let data_dir = app_data_dir(&app.handle());
@@ -303,6 +400,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            app_version,
+            app_check_github_release,
             conn_list,
             groups::group_list,
             groups::group_save,

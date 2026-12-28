@@ -143,6 +143,57 @@ pub fn build_ssh_auth(ssh_cfg: &crate::model::SshConfig) -> Result<SshAuthMethod
     }
 }
 
+/// 通用 ssh-agent 认证流程（Unix 域套接字与 Windows Named Pipe 共用）
+async fn authenticate_with_agent_client<S>(
+    handle: &mut client::Handle<ClientHandler>,
+    ssh_user: &str,
+    ssh_host: &str,
+    ssh_port: u16,
+    mut agent: russh_keys::agent::client::AgentClient<S>,
+) -> Result<bool, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let keys = agent.request_identities().await.map_err(|e| {
+        format!(
+            "[auth] 读取 ssh-agent 密钥列表失败（{}）。请先执行 `ssh-add` 加载私钥。",
+            e
+        )
+    })?;
+    if keys.is_empty() {
+        return Err(
+            "[auth] ssh-agent 中当前没有任何已加载的密钥。请先在终端执行 `ssh-add ~/.ssh/id_ed25519` 后重试。"
+                .to_string(),
+        );
+    }
+
+    let mut authed = false;
+    let mut last_err: Option<String> = None;
+    for key in keys {
+        let (returned_agent, res) = handle.authenticate_future(ssh_user, key, agent).await;
+        agent = returned_agent;
+        match res {
+            Ok(true) => {
+                authed = true;
+                break;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                last_err = Some(e.to_string());
+            }
+        }
+    }
+    if !authed {
+        if let Some(err) = last_err {
+            return Err(format!(
+                "[auth] ssh-agent 认证失败（用户「{}」@ {}:{}）：{}",
+                ssh_user, ssh_host, ssh_port, err
+            ));
+        }
+    }
+    Ok(authed)
+}
+
 /// 统一执行 SSH 认证（支持密码、私钥文件与系统 ssh-agent）
 async fn authenticate_ssh_handle(
     handle: &mut client::Handle<ClientHandler>,
@@ -226,7 +277,7 @@ async fn authenticate_ssh_handle(
         SshAuthMethod::Agent => {
             #[cfg(unix)]
             {
-                let mut agent = russh_keys::agent::client::AgentClient::connect_env()
+                let agent = russh_keys::agent::client::AgentClient::connect_env()
                     .await
                     .map_err(|e| {
                         format!(
@@ -234,50 +285,29 @@ async fn authenticate_ssh_handle(
                             e
                         )
                     })?;
-                let keys = agent.request_identities().await.map_err(|e| {
-                    format!(
-                        "[auth] 读取 ssh-agent 密钥列表失败（{}）。请先执行 `ssh-add` 加载私钥。",
-                        e
-                    )
-                })?;
-                if keys.is_empty() {
-                    return Err(
-                        "[auth] ssh-agent 中当前没有任何已加载的密钥。请先在终端执行 `ssh-add ~/.ssh/id_ed25519` 后重试。"
-                            .to_string(),
-                    );
-                }
-
-                let mut authed = false;
-                let mut last_err: Option<String> = None;
-                for key in keys {
-                    let (returned_agent, res) =
-                        handle.authenticate_future(ssh_user, key, agent).await;
-                    agent = returned_agent;
-                    match res {
-                        Ok(true) => {
-                            authed = true;
-                            break;
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            last_err = Some(e.to_string());
-                        }
-                    }
-                }
-                if !authed {
-                    if let Some(err) = last_err {
-                        return Err(format!(
-                            "[auth] ssh-agent 认证失败（用户「{}」@ {}:{}）：{}",
-                            ssh_user, ssh_host, ssh_port, err
-                        ));
-                    }
-                }
-                authed
+                authenticate_with_agent_client(handle, ssh_user, ssh_host, ssh_port, agent).await?
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                let pipe_name = std::env::var("SSH_AUTH_SOCK")
+                    .ok()
+                    .filter(|v| v.starts_with(r"\\.\pipe\"))
+                    .unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".to_string());
+                let pipe = tokio::net::windows::named_pipe::ClientOptions::new()
+                    .open(&pipe_name)
+                    .map_err(|e| {
+                        format!(
+                            "[auth] 无法连接 Windows OpenSSH Agent 管道（{}）：{}。请确认系统服务「OpenSSH Authentication Agent」已启动并已执行 `ssh-add`。",
+                            pipe_name, e
+                        )
+                    })?;
+                let agent = russh_keys::agent::client::AgentClient::connect(pipe);
+                authenticate_with_agent_client(handle, ssh_user, ssh_host, ssh_port, agent).await?
+            }
+            #[cfg(not(any(unix, windows)))]
             {
                 return Err(
-                    "[auth] 当前 Windows 平台暂未启用原生 OpenSSH Agent 管道认证，请切换为「私钥文件」认证方式。"
+                    "[auth] 当前平台暂不支持原生 ssh-agent 认证，请切换为「私钥文件」认证方式。"
                         .to_string(),
                 );
             }

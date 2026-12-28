@@ -61,14 +61,24 @@ impl ConnTestResult {
         }
     }
 
-    pub fn err(duration_ms: u64, via_ssh: bool, cfg: &ConnectionConfig, error: String) -> Self {
-        let diag = diagnose_prefixed_error(&error, cfg, via_ssh);
+    pub fn err(
+        duration_ms: u64,
+        via_ssh: bool,
+        cfg: &ConnectionConfig,
+        error: String,
+        locale: Option<&str>,
+    ) -> Self {
+        let diag = diagnose_prefixed_error(&error, cfg, via_ssh).localize(locale, cfg, via_ssh);
         Self::from_diag(duration_ms, via_ssh, diag)
     }
 }
 
 #[tauri::command]
-pub async fn conn_test(app: AppHandle, cfg: ConnectionConfig) -> ConnTestResult {
+pub async fn conn_test(
+    app: AppHandle,
+    cfg: ConnectionConfig,
+    locale: Option<String>,
+) -> ConnTestResult {
     let cfg = app.state::<StoreState>().resolve_secrets(cfg);
     let started = Instant::now();
 
@@ -80,7 +90,7 @@ pub async fn conn_test(app: AppHandle, cfg: ConnectionConfig) -> ConnTestResult 
         let duration_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(local_port) => ConnTestResult::ok(duration_ms, true, Some(local_port)),
-            Err(e) => ConnTestResult::err(duration_ms, true, &cfg, e),
+            Err(e) => ConnTestResult::err(duration_ms, true, &cfg, e, locale.as_deref()),
         }
     } else {
         let result = match cfg.kind {
@@ -98,7 +108,11 @@ pub async fn conn_test(app: AppHandle, cfg: ConnectionConfig) -> ConnTestResult 
         let duration_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(()) => ConnTestResult::ok(duration_ms, false, None),
-            Err(e) => ConnTestResult::from_diag(duration_ms, false, diagnose_db_error(&cfg, &e, false)),
+            Err(e) => ConnTestResult::from_diag(
+                duration_ms,
+                false,
+                diagnose_db_error(&cfg, &e, false).localize(locale.as_deref(), &cfg, false),
+            ),
         }
     }
 }
@@ -251,17 +265,37 @@ async fn test_redis_url(url: &str) -> Result<(), String> {
 
 /// 仅测试 SSH 连通性 + 认证（不建立端口转发，不连接数据库）
 #[tauri::command]
-pub async fn conn_ssh_test(app: AppHandle, cfg: ConnectionConfig) -> ConnTestResult {
+pub async fn conn_ssh_test(
+    app: AppHandle,
+    cfg: ConnectionConfig,
+    locale: Option<String>,
+) -> ConnTestResult {
     let cfg = app.state::<StoreState>().resolve_secrets(cfg);
     let started = Instant::now();
     let ssh_cfg = match cfg.ssh.as_ref() {
         Some(s) if s.enabled => s,
-        _ => return ConnTestResult::err(0, true, &cfg, "[ssh_auth] SSH 未启用".to_string()),
+        _ => {
+            return ConnTestResult::err(
+                0,
+                true,
+                &cfg,
+                "[ssh_auth] SSH 未启用".to_string(),
+                locale.as_deref(),
+            )
+        }
     };
 
     let auth = match build_ssh_auth(ssh_cfg) {
         Ok(a) => a,
-        Err(e) => return ConnTestResult::err(started.elapsed().as_millis() as u64, true, &cfg, e),
+        Err(e) => {
+            return ConnTestResult::err(
+                started.elapsed().as_millis() as u64,
+                true,
+                &cfg,
+                e,
+                locale.as_deref(),
+            )
+        }
     };
 
     let result = SshTunnelManager::test_ssh(
@@ -275,6 +309,6 @@ pub async fn conn_ssh_test(app: AppHandle, cfg: ConnectionConfig) -> ConnTestRes
     let duration_ms = started.elapsed().as_millis() as u64;
     match result {
         Ok(()) => ConnTestResult::ok(duration_ms, true, None),
-        Err(e) => ConnTestResult::err(duration_ms, true, &cfg, e),
+        Err(e) => ConnTestResult::err(duration_ms, true, &cfg, e, locale.as_deref()),
     }
 }

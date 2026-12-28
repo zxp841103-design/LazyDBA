@@ -36,6 +36,7 @@ Desktop.ini
 *.key
 *.ncx
 src-tauri/data
+src-tauri/tauri.updater.conf.json
 
 # Local AI / agent scratch notes
 .workbuddy/

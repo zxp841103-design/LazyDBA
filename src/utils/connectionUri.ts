@@ -60,10 +60,14 @@ function decodeComponent(raw: string): string {
  * 解析数据库连接字符串（URI），返回可直接合并到 ConnectionConfig 表单的字段。
  * 解析失败时抛出可读错误信息。
  */
-export function parseConnectionUri(input: string): ParsedConnectionUri {
+export function parseConnectionUri(
+  input: string,
+  locale: "zh" | "en" = "zh",
+): ParsedConnectionUri {
+  const en = locale === "en";
   const trimmed = input.trim();
   if (!trimmed) {
-    throw new Error("连接字符串不能为空");
+    throw new Error(en ? "Connection URI cannot be empty" : "连接字符串不能为空");
   }
 
   // SQLite / DuckDB 本地文件快速识别
@@ -99,7 +103,11 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
 
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
   if (!schemeMatch) {
-    throw new Error("未识别的连接 URI 协议头（示例：postgres://user:pass@host:5432/db 或 mysql://...）");
+    throw new Error(
+      en
+        ? "Unrecognized connection URI scheme (e.g. postgres://user:pass@host:5432/db or mysql://...)"
+        : "未识别的连接 URI 协议头（示例：postgres://user:pass@host:5432/db 或 mysql://...）",
+    );
   }
 
   const scheme = schemeMatch[1].toLowerCase();
@@ -148,7 +156,7 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
       defaultSslMode = "require";
       break;
     default:
-      throw new Error(`不支持的协议类型：${scheme}://`);
+      throw new Error(en ? `Unsupported URI scheme: ${scheme}://` : `不支持的协议类型：${scheme}://`);
   }
 
   // 使用标准 URL 解析（先将自定义协议临时替换为 http:// 保证 hostname/port/pathname 解析一致）
@@ -157,17 +165,23 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
   try {
     parsed = new URL(normalizedUrl);
   } catch {
-    throw new Error("连接 URI 格式不正确，请检查主机名、端口或特殊字符编码");
+    throw new Error(
+      en
+        ? "Invalid connection URI format; check hostname, port, or URL-encoded special characters"
+        : "连接 URI 格式不正确，请检查主机名、端口或特殊字符编码",
+    );
   }
 
   const host = decodeComponent(parsed.hostname);
   if (!host) {
-    throw new Error("连接 URI 中缺少主机名（host）");
+    throw new Error(en ? "Missing hostname in connection URI" : "连接 URI 中缺少主机名（host）");
   }
 
   const port = parsed.port ? Number(parsed.port) : defaultPort(kind);
   if (port !== undefined && (!Number.isInteger(port) || port <= 0 || port > 65535)) {
-    throw new Error(`连接 URI 中的端口无效：${parsed.port}`);
+    throw new Error(
+      en ? `Invalid port in connection URI: ${parsed.port}` : `连接 URI 中的端口无效：${parsed.port}`,
+    );
   }
 
   const username = parsed.username ? decodeComponent(parsed.username) : undefined;

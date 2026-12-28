@@ -295,3 +295,243 @@ async fn fk_dependency_orders_parent_before_child_and_syncs_cleanly() {
   }
   assert_eq!(fetch_rows(&target.config, &SyncHandle::Sqlite, "child").await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn keyset_streaming_sync_single_pk_inserts_updates_deletes_with_byte_budget() {
+  let ddl = "CREATE TABLE items (id INTEGER PRIMARY KEY, payload TEXT);";
+  // 源表 1..=80，目标表 1..=40（部分 payload 不同）+ 多余行 999..=1005
+  let source = TestDatabase::new(&format!(
+    "{ddl} WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 80) \
+     INSERT INTO items SELECT n, printf('src-payload-%03d-%s', n, 'xxxxxxxxxxxxxxxxxxxxxxxx') FROM seq;"
+  ));
+  let target = TestDatabase::new(&format!(
+    "{ddl} WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 40) \
+     INSERT INTO items SELECT n, CASE WHEN n <= 20 THEN printf('src-payload-%03d-%s', n, 'xxxxxxxxxxxxxxxxxxxxxxxx') ELSE 'stale-old' END FROM seq; \
+     INSERT INTO items VALUES (999, 'extra-1'), (1000, 'extra-2'), (1001, 'extra-3');"
+  ));
+
+  let cfg = SyncConfig {
+    sync_mode: "data".into(),
+    delete_extra: true,
+    ..SyncConfig::default()
+  };
+
+  // 以低阈值（25 行）和极小字节预算（2 KiB）触发多页 Keyset 流式预览与分块刷盘
+  let plan = build_table_plan_with_limits(
+    &source.config,
+    &target.config,
+    &cfg,
+    "items",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    None,
+    None,
+    25,
+    2048,
+  )
+  .await
+  .unwrap();
+
+  assert!(plan.streaming);
+  assert_eq!(plan.streaming_pk, vec!["id".to_string()]);
+  assert_eq!(plan.source_row_count, 80);
+  assert_eq!(plan.target_row_count, 43);
+  assert_eq!(plan.new_rows, 40);
+  assert_eq!(plan.updated_rows, 20);
+  assert_eq!(plan.unchanged_rows, 20);
+  assert_eq!(plan.deleted_rows, 3);
+
+  // 执行流式写入
+  let stats = run_streaming_table_sync(
+    &source.config,
+    &target.config,
+    &cfg,
+    "items",
+    "items",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    &plan.streaming_pk,
+    true,
+    2048,
+    StreamingMode::Execute {
+      progress: None,
+      check_cancel: false,
+    },
+  )
+  .await
+  .unwrap();
+  assert!(stats.chunks_flushed >= 2);
+  assert_eq!(stats.new_rows, 40);
+  assert_eq!(stats.updated_rows, 20);
+  assert_eq!(stats.deleted_rows, 3);
+
+  // 二次流式预览应完全幂等（0 变更）
+  let second = build_table_plan_with_limits(
+    &source.config,
+    &target.config,
+    &cfg,
+    "items",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    None,
+    None,
+    25,
+    2048,
+  )
+  .await
+  .unwrap();
+  assert!(second.streaming);
+  assert_eq!(second.new_rows, 0);
+  assert_eq!(second.updated_rows, 0);
+  assert_eq!(second.deleted_rows, 0);
+  assert_eq!(second.unchanged_rows, 80);
+}
+
+#[tokio::test]
+async fn keyset_streaming_sync_composite_pk_is_accurate_and_idempotent() {
+  let ddl = "CREATE TABLE events (tenant TEXT NOT NULL, seq INTEGER NOT NULL, val TEXT, PRIMARY KEY (tenant, seq));";
+  let source = TestDatabase::new(&format!(
+    "{ddl} WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 35) \
+     INSERT INTO events SELECT CASE WHEN n <= 17 THEN 'tA' ELSE 'tB' END, n, 'v-' || n FROM s;"
+  ));
+  let target = TestDatabase::new(&format!(
+    "{ddl} INSERT INTO events VALUES ('tA', 1, 'v-1'), ('tA', 2, 'old'), ('tZ', 99, 'orphan');"
+  ));
+  let cfg = SyncConfig {
+    sync_mode: "data".into(),
+    delete_extra: true,
+    ..SyncConfig::default()
+  };
+
+  let plan = build_table_plan_with_limits(
+    &source.config,
+    &target.config,
+    &cfg,
+    "events",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    None,
+    None,
+    10,
+    2048,
+  )
+  .await
+  .unwrap();
+  assert!(plan.streaming);
+  assert_eq!(plan.streaming_pk, vec!["tenant".to_string(), "seq".to_string()]);
+  assert_eq!(plan.new_rows, 33);
+  assert_eq!(plan.updated_rows, 1);
+  assert_eq!(plan.unchanged_rows, 1);
+  assert_eq!(plan.deleted_rows, 1);
+
+  run_streaming_table_sync(
+    &source.config,
+    &target.config,
+    &cfg,
+    "events",
+    "events",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    &plan.streaming_pk,
+    true,
+    2048,
+    StreamingMode::Execute {
+      progress: None,
+      check_cancel: false,
+    },
+  )
+  .await
+  .unwrap();
+
+  let verify = build_table_plan_with_limits(
+    &source.config,
+    &target.config,
+    &cfg,
+    "events",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    None,
+    None,
+    10,
+    2048,
+  )
+  .await
+  .unwrap();
+  assert_eq!(verify.new_rows, 0);
+  assert_eq!(verify.updated_rows, 0);
+  assert_eq!(verify.deleted_rows, 0);
+  assert_eq!(verify.unchanged_rows, 35);
+}
+
+#[tokio::test]
+async fn keyset_streaming_blocks_keyless_large_table_and_supports_truncate_replace() {
+  // 无主键大表仍应安全阻断
+  let keyless_src = TestDatabase::new(
+    "CREATE TABLE logs (msg TEXT); WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 20) INSERT INTO logs SELECT 'm' || n FROM s;"
+  );
+  let keyless_tgt = TestDatabase::new("CREATE TABLE logs (msg TEXT);");
+  let err = build_table_plan_with_limits(
+    &keyless_src.config,
+    &keyless_tgt.config,
+    &data_config(),
+    "logs",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    None,
+    None,
+    10,
+    2048,
+  )
+  .await
+  .unwrap_err();
+  assert!(err.contains("缺少主键"));
+
+  // 有主键大表清空重灌模式
+  let ddl = "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);";
+  let src = TestDatabase::new(&format!(
+    "{ddl} WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 30) INSERT INTO docs SELECT n, 'doc-' || n FROM s;"
+  ));
+  let tgt = TestDatabase::new(&format!("{ddl} INSERT INTO docs VALUES (500, 'old');"));
+  let cfg = SyncConfig {
+    sync_mode: "data".into(),
+    truncate_target: true,
+    ..SyncConfig::default()
+  };
+  let plan = build_table_plan_with_limits(
+    &src.config,
+    &tgt.config,
+    &cfg,
+    "docs",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    None,
+    None,
+    10,
+    2048,
+  )
+  .await
+  .unwrap();
+  assert!(plan.streaming);
+  assert_eq!(plan.new_rows, 30);
+  assert_eq!(plan.deleted_rows, 1);
+
+  run_streaming_table_sync(
+    &src.config,
+    &tgt.config,
+    &cfg,
+    "docs",
+    "docs",
+    &SyncHandle::Sqlite,
+    &SyncHandle::Sqlite,
+    &plan.streaming_pk,
+    true,
+    2048,
+    StreamingMode::Execute {
+      progress: None,
+      check_cancel: false,
+    },
+  )
+  .await
+  .unwrap();
+  assert_eq!(fetch_rows(&tgt.config, &SyncHandle::Sqlite, "docs").await.unwrap().len(), 30);
+}

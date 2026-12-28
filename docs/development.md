@@ -80,7 +80,10 @@ cd src-tauri && cargo test --lib sync::tests
 ### 已知技术债与后续建议
 1. **前端代码拆分**：`src/App.tsx`（约 5,200 行）与 `src/styles.css`（约 4,800 行）体量较大，后续可按视图拆分为独立模块（`ConnectionsView`、`WorkbenchView`、`SyncView`、`AuditLogView`）。
 2. **后端大文件模块化与 Lint 收紧**：`sync.rs`（约 3,200 行）与 `schema.rs`（约 2,500 行）可按子模块拆分；清理少量 `#[allow(dead_code)]` 占位类型后，可在 CI 中逐步收紧 `clippy -D warnings` 与前端 ESLint/Prettier 检查。
-3. **同步引擎与集成测试演进**（详见 [features.md](./features.md) 与 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)）：
-   - 补充 MySQL / PostgreSQL / Redis 实库集成测试矩阵（权限、断网、DDL 隐式提交、编码/时区/精度）；
-   - 大表流式分页同步（突破 10 万行上限并限制内存占用）；
-   - 自定义 CA / 客户端 mTLS 证书与带签名的自动更新发布。
+- **同步与更新发布演进**（详见 [features.md](./features.md) 与 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)）：
+  - 大表 Keyset 流式同步、多引擎自定义 CA/mTLS、Windows `ssh-agent`、`tauri-plugin-updater` 与双语诊断已落地；
+  - 在 GitHub 仓库 Secrets 中配置以下密钥即可自动开启签名更新与双端代码签名（未配置时自动以社区未签名版正常构建）：
+    - 自动更新签名：`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`、`TAURI_SIGNING_PUBLIC_KEY`（自动生成 `.sig` 与 `latest.json`）
+    - Windows 代码签名：`WINDOWS_CERTIFICATE`、`WINDOWS_CERTIFICATE_PASSWORD`
+    - macOS 签名与公证：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`
+  - 后续可补充 MySQL / PostgreSQL / Redis 实库集成测试矩阵并逐步拆分大文件模块。

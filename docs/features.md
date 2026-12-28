@@ -14,7 +14,7 @@
   - **NoSQL / 分析型**：Redis（默认 6379）、MongoDB（默认 27017）、ClickHouse（默认 8123 HTTP）、DuckDB（通过本机 `duckdb` CLI 桥接）
 - **本地安全与凭据保护**：
   - 密码采用 `ring`（AES-256-GCM）+ 随机 256-bit 主密钥加密存储（Windows 由原生 DPAPI 保护，macOS/Linux 设置 `0600` 仅当前用户可读）；前端 WebView 永不接收明文密码（后端按连接 ID 透明还原）。
-  - 支持五档 SSL/TLS 模式（`disable` / `prefer` / `require` / `verify-ca` / `verify-full`）。
+  - 支持五档 SSL/TLS 模式（`disable` / `prefer` / `require` / `verify-ca` / `verify-full`）、自定义 CA 根证书与客户端 mTLS 证书（MySQL 系 / PostgreSQL / ClickHouse / MongoDB）、Redis `rediss://` TLS，以及连接 URI 一键解析填充。
 - **分组管理**：支持新建空分组、批量归组、重命名分组（防重名校验）、删除分组（成员自动归入未分组）；保留名称 `__ungrouped__` / `未分组` 不允许作为自定义分组名。
 - **JSON 导入/导出**：导出带 `schema: 1` 版本号，数据库密码与 SSH 密码均脱敏为 `********`；导入时按 `id` 去重合并，并自动过滤占位符密码。
 - **Navicat 导入（`.ncx`）**：支持解析 Navicat 导出的 XML 文件（MySQL / MariaDB / PostgreSQL / SQLite / Redis 等），使用纯 Rust（`aes` / `blowfish` / `cbc`，无需系统 OpenSSL）自动探测并解密 Navicat 12+（AES-128-CBC）与 Navicat 11（Blowfish CBC）密码及 SSH 配置。
@@ -23,8 +23,8 @@
 
 ## 2. SSH 隧道与精细化连接错误诊断
 
-- **实现方式**：`russh` 纯 Rust 实现，客户端在 `127.0.0.1:<随机端口>` 建立本地监听，通过 SSH `direct-tcpip` 通道将流量转发至目标内网数据库，支持 IP/域名 DNS 解析、密码和私钥认证（SQLite / DuckDB 不支持 SSH），并内置 **TOFU 主机公钥指纹校验**（`ssh_known_hosts.json`）防范 MITM 攻击。
-- **细粒度错误诊断（`error_diag.rs` + `conn.rs` + `db_connect.rs`）**：无论是连接测试还是打开工作台，都会精确区分 10 类根因，返回中文结论标签、上下文说明、排查建议与可折叠原始错误：
+- **实现方式**：`russh` 纯 Rust 实现，客户端在 `127.0.0.1:<随机端口>` 建立本地监听，通过 SSH `direct-tcpip` 通道将流量转发至目标内网数据库，支持 IP/域名 DNS 解析、密码、私钥与跨平台本机 `ssh-agent` 认证（macOS/Linux `SSH_AUTH_SOCK` + Windows `\\.\pipe\openssh-ssh-agent`）（SQLite / DuckDB 不支持 SSH），并内置 **TOFU 主机公钥指纹校验**（`ssh_known_hosts.json`）防范 MITM 攻击。
+- **细粒度错误诊断（`error_diag.rs` + `conn.rs` + `db_connect.rs`）**：无论是连接测试还是打开工作台，都会精确区分 10 类根因，返回中/英双语结论标签、上下文说明、排查建议与可折叠原始错误：
 
 | `errorStage` | 含义 | 典型原因 |
 | --- | --- | --- |
@@ -53,12 +53,12 @@
 
 ---
 
-## 4. SQL 编辑器与执行日志
+## 4. CodeMirror 6 SQL 编辑器、多结果集与分库审计日志
 
-- **离线语法检查**：输入防抖 400ms 后调用后端 `sql_check`（`sqlparser`），按 MySQL / PostgreSQL / SQLite 方言解析并标注出错行号与列号；Redis 不检查。
-- **轻量自动补全**：基于方言关键字、常用片段（如 PG 的 `ON CONFLICT` / `RETURNING` / `ILIKE`）、当前库表名、当前打开表的列名；根据光标前关键字（`FROM`/`JOIN`/`INTO`/`UPDATE`/`TABLE`）区分优先补表名还是列名，按方言自动加引号（PG 统一双引号避免大小写折叠）。
-- **快捷键**：`Ctrl/Cmd + Enter` 执行当前 SQL。
-- **SQL 日志与分库本地审计日志**：所有查询、写入、DDL、导入、导出与同步操作均按「连接 / 数据库」分桶存储至 SQLite 及 `<app_data_dir>/audit/<conn_id>/<database>.jsonl`（Unix `0600` 权限），自动脱敏连接串密码与凭据字面量，支持按库/操作类型筛选、导出 JSONL/CSV 与单库清理。
+- **CodeMirror 6 编辑器**：支持浅/深双主题 SQL 语法高亮、多表 `FROM`/`JOIN` 别名字段智能补全、基于 `sqlparser` 的实时内联语法错误波浪线，以及多语句顺序执行分标签展示结果集。
+- **服务端真实取消与大结果集保护**：支持默认 5,000 行流式读取上限（可调，防 OOM）与截断提示；取消或超时时自动向服务端发送 MySQL `KILL QUERY` / PostgreSQL `pg_cancel_backend` / SQLite `InterruptHandle`。
+- **实时活动会话监控（`ProcessListModal` + `activity.rs`）**：支持 MySQL 兼容系 `SHOW FULL PROCESSLIST` 与 PostgreSQL `pg_stat_activity` 自动刷新、慢查询高亮筛选及带只读拦截与审计日志的一键取消查询 / 终止会话。
+- **快捷键与分库审计日志**：`Ctrl/Cmd + Enter` 执行当前 SQL；所有查询、写入、DDL、导入、导出与同步操作均按「连接 / 数据库」分桶存储至 SQLite 及 `<app_data_dir>/audit/<conn_id>/<database>.jsonl`（Unix `0600` 权限），自动脱敏连接串密码与凭据字面量，支持按库/操作类型筛选、导出 JSONL/CSV 与单库清理。
 
 ---
 
@@ -83,10 +83,9 @@
 
 - **CSV 导出（`db_export_csv`）**：导出单表数据到本地文件。
 - **SQL 脚本导出（`db_export_sql`）**：
-  - 支持单表或全库导出（全库自动跳过视图），不支持 Redis。
-  - 可选 `includeStructure`（DDL + 索引）、`includeData`（`INSERT`，单表上限 `MAX_SYNC_ROWS = 100,000` 行）、`includeDrop`（`DROP TABLE IF EXISTS`）。
-  - DDL 来源：MySQL 用 `SHOW CREATE TABLE`，SQLite 读 `sqlite_master`，PostgreSQL 通过 `pg_catalog` 重建（含主键/唯一约束、索引、identity）。
-  - 单表导出失败不中断全库导出，会在 `.sql` 文件中写入错误注释。
+  - 支持单表或全库导出（全库按外键拓扑排序并自动补导视图与延迟外键约束），不支持 Redis。
+  - 可选 `includeStructure`（DDL + 索引 + 视图）、`includeData`（按 2,000 行/页流式分页导出 `INSERT`，无 10 万行截断；PostgreSQL 采用文本协议无损兼容数组/ENUM/`bytea`）、`includeDrop`（`DROP TABLE/VIEW IF EXISTS`）。
+  - DDL 来源：MySQL 用 `SHOW CREATE TABLE`，SQLite 读 `sqlite_master`，PostgreSQL 通过 `pg_catalog` 重建（含主键/唯一约束、索引、identity 与延迟挂载外键）。
 
 ---
 
@@ -99,7 +98,7 @@
 | 保护机制 | 具体实现 |
 | --- | --- |
 | **配置校验** | 拒绝无效 `syncMode`、空表列表、同地址同库自同步、同文件 SQLite 自同步、多源表映射同一目标表 |
-| **行数上限** | 源表与目标表读取 `100,001` 行用于超限检测；任一端超过 `100,000` 行则整批预检失败，杜绝静默截断 |
+| **规模分级与流式同步** | ≤100,000 行采用内存全量比对与完整 SQL 预览；超过 100,000 行的有主键表自动切入 **Keyset 主键游标流式同步**（8 MiB 字节级内存预算，支持单/复合主键）；无主键大表仍安全阻断，杜绝静默截断 |
 | **预览与指纹防过期** | 必须先执行 `sync_preview` 确认变更统计与 SQL；`sync_run` 执行前复用连接池重新计算每表结构、完整数据 SHA-256 指纹与 SQL，任一变化即整批拒绝写入 |
 | **危险操作二次确认** | 清空目标（`truncateTarget`）、删除多余行（`deleteExtra`）、删除多余列（`dropExtraColumns`）及结构变更需前端显式传入 `confirmDestructive: true` |
 | **主键与匹配安全** | 复合主键使用保留类型的数组序列化；缺失、NULL、重复匹配键拒绝执行；目标表已有数据且无主键时禁止隐式追加 |
@@ -113,7 +112,7 @@
 - **非跨表原子事务**：已成功的表不会因后续表失败而回滚；MySQL DDL 存在隐式提交，失败后需人工核对。
 - **非一致性快照**：预检与执行之间存在并发写入窗口，应在停写维护窗口使用。
 - **非完整结构克隆**：不完整迁移默认值、索引、外键、触发器、自增/identity、生成列；PG 目标固定写入 `public` schema。
-- **非流式大表引擎**：10 万行是单表上限而非总任务内存上限，宽表或多表需拆分任务；外键依赖排序与大表流式分页待后续演进。
+- **大表流式同步边界**：超过 10 万行的有主键表自动采用 Keyset 游标流式比对与 8 MiB 字节预算分块提交（预览仅展示前 120 条示例 SQL，执行阶段流式写入全量数据并在块间支持取消）；无主键大表无法使用 Keyset 游标仍会被安全阻断。
 - **已补齐的任务生命周期能力**：支持运行中表间优雅取消（`sync_cancel`）、元数据级同步历史持久化（`sync_history`）、针对失败/未执行表的一键重跑（强制重新预览与指纹校验），以及**定时自动同步任务（`scheduler.rs`）**（支持固定间隔分钟、每天、每周多选星期、每月指定日、单次定时 5 种周期，应用运行期间后台每 10 秒轮询触发，复用全部只读/自同步/10 万行上限与风险授权保护，执行结果自动归档历史并实时推送前端）；目标连接处于只读模式时自动禁止同步。
 
 ---

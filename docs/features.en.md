@@ -14,7 +14,7 @@ This document summarizes the implemented features, database dialect differences,
   - **NoSQL / Analytical**: Redis (default 6379), MongoDB (default 27017), ClickHouse (default 8123 HTTP), DuckDB (via local `duckdb` CLI bridge)
 - **Local-First Security & Credentials**:
   - Passwords and SSH passphrases are encrypted locally using `ring` (AES-256-GCM) with a 256-bit random master key (protected via **Windows DPAPI** on Windows and `0600` user-only permissions on macOS/Linux). Plaintext secrets are **never** returned to frontend WebView JS state and are resolved server-side in Rust by connection ID.
-  - Granular 5-level SSL/TLS verification modes: `disable`, `prefer`, `require`, `verify-ca`, and `verify-full`.
+  - Granular 5-level SSL/TLS verification modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`), custom CA root & client mTLS PEM certificates (MySQL-compatible, PostgreSQL, ClickHouse, MongoDB), Redis `rediss://` TLS, and one-click connection URI parsing.
 - **Connection Grouping**: Create empty groups, batch-assign connections, rename groups (with duplicate validation), and delete groups (members return to ungrouped). Reserved names `__ungrouped__` / `未分组` cannot be used as custom group names.
 - **JSON Export / Import**: Exports include `schema: 1` and mask database/SSH passwords as `********`; imports merge by `id` and ignore placeholder masks.
 - **Navicat `.ncx` Import**: Parses Navicat XML exports and decrypts Navicat 12+ (AES-128-CBC) and Navicat 11 (Blowfish CBC) database & SSH passwords using pure Rust (`aes` / `blowfish` / `cbc` — zero system OpenSSL dependency).
@@ -23,8 +23,8 @@ This document summarizes the implemented features, database dialect differences,
 
 ## 2. SSH Tunneling & Staged Connection Diagnostics
 
-- **Implementation**: Pure-Rust SSH port forwarding via `russh`. Binds a local `127.0.0.1:<ephemeral_port>` listener and forwards traffic through an SSH `direct-tcpip` channel to the private database host. Supports IP/DNS resolution, password and private-key auth, plus **TOFU host key fingerprint verification** (`ssh_known_hosts.json`) to detect MITM attacks. (Not applicable to local SQLite / DuckDB.)
-- **Staged Error Diagnostics (`error_diag.rs` + `conn.rs` + `db_connect.rs`)**: Both connection testing and workbench sessions classify failures into 10 actionable stages with root-cause summary, troubleshooting tips, and collapsible raw error details:
+- **Implementation**: Pure-Rust SSH port forwarding via `russh`. Binds a local `127.0.0.1:<ephemeral_port>` listener and forwards traffic through an SSH `direct-tcpip` channel to the private database host. Supports IP/DNS resolution, password, private-key, and cross-platform local `ssh-agent` auth (`SSH_AUTH_SOCK` on macOS/Linux; `\\.\pipe\openssh-ssh-agent` on Windows), plus **TOFU host key fingerprint verification** (`ssh_known_hosts.json`) to detect MITM attacks. (Not applicable to local SQLite / DuckDB.)
+- **Staged Error Diagnostics (`error_diag.rs` + `conn.rs` + `db_connect.rs`)**: Both connection testing and workbench sessions classify failures into 10 actionable stages with bilingual EN/ZH root-cause summary, troubleshooting tips, and collapsible raw error details:
 
 | `errorStage` | Meaning | Typical Causes |
 | --- | --- | --- |
@@ -52,11 +52,11 @@ This document summarizes the implemented features, database dialect differences,
 
 ---
 
-## 4. SQL Editor & Per-Database Audit Logs
+## 4. CodeMirror 6 SQL Editor, Multi-Result Sets & Per-Database Audit Logs
 
-- **Offline Syntax Checking**: Debounced (400 ms) calls to `sql_check` (`sqlparser`) validate MySQL / PostgreSQL / SQLite dialects and highlight line/column errors.
-- **Context-Aware Autocomplete**: Suggests dialect keywords, snippets (e.g. PG `ON CONFLICT`, `RETURNING`, `ILIKE`), current database tables, and columns of the active table, quoting identifiers per dialect.
-- **Shortcuts & Tools**: `Ctrl/Cmd + Enter` executes active/selected SQL; built-in SQL formatter, `EXPLAIN` plan helper, query cancellation, and saved query templates.
+- **CodeMirror 6 SQL Workbench**: Light/dark SQL syntax highlighting, multi-table `FROM`/`JOIN` alias column autocomplete, live inline syntax error underlines via `sqlparser`, and sequential multi-statement execution returning per-statement result tabs.
+- **Server-Side Cancel & Row-Cap Protection**: Streaming result reads enforce a configurable row cap (default 5,000) with truncation banners to prevent OOM; canceling or timing out issues real server-side cancellation (`KILL QUERY` on MySQL, `pg_cancel_backend` on PostgreSQL, `InterruptHandle` on SQLite).
+- **Live Server Activity Monitor (`ProcessListModal` + `activity.rs`)**: Real-time `SHOW FULL PROCESSLIST` / `pg_stat_activity` inspection with auto-refresh, slow-query highlighting, filtering, and read-only guarded + audit-logged cancel-query / terminate-session actions.
 - **Per-Database Local Audit Logs**: Every query, write, DDL, import, export, and sync operation is persisted per `(connection, database)` in SQLite and `<app_data_dir>/audit/<conn_id>/<database>.jsonl` (Unix `0600`), with automatic redaction of credentials (`IDENTIFIED BY`, `PASSWORD`, `AUTH`, and `://user:pass@host` URLs), action filtering, JSONL/CSV export, and per-database cleanup.
 
 ---
@@ -82,10 +82,9 @@ This document summarizes the implemented features, database dialect differences,
 
 - **CSV Export (`db_export_csv`)**: Exports single-table data to a local CSV file.
 - **SQL Export (`db_export_sql`)**:
-  - Supports single-table or full-database export (views skipped automatically on full-DB export; unsupported on Redis).
-  - Options: `includeStructure` (DDL + indexes), `includeData` (`INSERT` statements, up to `MAX_SYNC_ROWS = 100,000` rows/table), `includeDrop` (`DROP TABLE IF EXISTS`).
-  - DDL sources: `SHOW CREATE TABLE` (MySQL), `sqlite_master` (SQLite), and `pg_catalog` reconstruction (PostgreSQL, including PK/unique constraints, indexes, and identity columns).
-  - Per-table errors during full-DB export are recorded as comments in the `.sql` output without aborting remaining tables.
+  - Supports single-table or full-database export (FK topological ordering, views, and deferred PG foreign keys; unsupported on Redis).
+  - Options: `includeStructure` (DDL + indexes + views), `includeData` (streaming 2,000 rows/page `INSERT` export with no 100k truncation; PostgreSQL uses text protocol to support arrays, enums, and `bytea` losslessly), `includeDrop` (`DROP TABLE/VIEW IF EXISTS`).
+  - DDL sources: `SHOW CREATE TABLE` (MySQL), `sqlite_master` (SQLite), and `pg_catalog` reconstruction (PostgreSQL, including PK/unique constraints, indexes, identity columns, and deferred foreign keys).
 
 ---
 
@@ -98,7 +97,7 @@ Designed as a **controlled maintenance-window schema & data migration/alignment 
 | Safeguard | Implementation |
 | --- | --- |
 | **Config Validation** | Rejects invalid `syncMode`, empty table lists, same-host/same-DB self-sync, same-file SQLite self-sync, and multiple source tables mapped to one target table |
-| **Row Cap** | Reads up to `100,001` rows to detect overflow; any table exceeding `100,000` rows fails preflight cleanly without silent truncation |
+| **Tiered Row Engine & Streaming Sync** | Tables ≤100,000 rows use full in-memory diff and SQL preview; larger tables with single or composite PK automatically switch to **Keyset Streaming Sync** (8 MiB byte-level memory budget); keyless tables >100k rows are safely blocked without silent truncation |
 | **Preview & SHA-256 Staleness Check** | Requires `sync_preview` first; `sync_run` reuses warm pools to recompute schema, full-data SHA-256 fingerprints, and SQL before writing, aborting if anything drifted |
 | **Destructive Confirmation** | `truncateTarget`, `deleteExtra`, `dropExtraColumns`, and schema changes require explicit `confirmDestructive: true` |
 | **Primary Key & Matching Safety** | Composite PKs use type-preserving array serialization; missing, NULL, or duplicate keys are rejected; implicit appends to non-empty keyless target tables are blocked |
@@ -112,7 +111,7 @@ Designed as a **controlled maintenance-window schema & data migration/alignment 
 - **Not cross-table atomic**: Previously succeeded tables are not rolled back if a later table fails; MySQL DDL can trigger implicit commits.
 - **Not a consistent point-in-time snapshot**: Concurrent writes between preview and execution are detected via fingerprint mismatch; run during maintenance windows.
 - **Partial schema fidelity**: Does not fully migrate triggers, generated columns, or custom PostgreSQL schemas (PG target defaults to `public`).
-- **In-memory row budget**: The 100k cap applies per table; split very wide or multi-table jobs accordingly. Keyset streaming for >100k tables is on the roadmap.
+- **Streaming Large-Table Boundary**: Tables exceeding 100,000 rows with a primary key run keyset-paginated streaming diff & chunked commits within an 8 MiB memory budget (preview retains the first 120 sample SQL statements; execution streams all rows with between-chunk cancellation). Keyless tables over 100k rows remain blocked for safety.
 - **Full Task Lifecycle**: Supports graceful between-table cancellation (`sync_cancel`), persistent sync history (`sync_history`), one-click retry of failed/unexecuted tables (with fresh preview & fingerprint verification), config duplication, read-only target blocking, and **scheduled sync tasks (`scheduler.rs`)** (interval / daily / weekly / monthly / one-shot schedules polled every 10 s while the app runs).
 
 ---

@@ -22,6 +22,166 @@ pub struct ErrorDiagnosis {
 }
 
 impl ErrorDiagnosis {
+    /// 根据前端语言（`"en"` / `"zh"`）本地化诊断标签、说明与排查建议
+    pub fn localize(self, locale: Option<&str>, cfg: &ConnectionConfig, via_ssh: bool) -> Self {
+        let is_en = locale
+            .map(|l| l.trim().to_ascii_lowercase().starts_with("en"))
+            .unwrap_or(false);
+        if !is_en {
+            return self;
+        }
+        let db_label = cfg.kind.display_name();
+        let host = cfg.host.trim();
+        let port = cfg
+            .port
+            .unwrap_or_else(|| crate::db_connect::default_port(&cfg.kind));
+        let user = cfg.username.as_deref().unwrap_or("").trim();
+        let db_name = cfg.database.trim();
+        let ssh_host = cfg.ssh.as_ref().map(|s| s.host.trim()).unwrap_or("");
+        let ssh_port = cfg.ssh.as_ref().map(|s| s.port).unwrap_or(22);
+
+        let (category, summary, suggestions) = match self.stage.as_str() {
+            "ssh_net" => (
+                "SSH Network Unreachable".to_string(),
+                format!("Cannot reach SSH bastion host {}:{}", ssh_host, ssh_port),
+                vec![
+                    format!("Verify network connectivity to SSH host {}:{} (check VPN or intranet).", ssh_host, ssh_port),
+                    "Confirm SSH hostname/IP and port (default 22) are correct.".into(),
+                    "Ensure firewall / security group allows inbound SSH traffic.".into(),
+                ],
+            ),
+            "ssh_protocol" => (
+                "SSH Protocol / Host Key Failure".to_string(),
+                format!("SSH handshake or host-key verification failed on {}:{}", ssh_host, ssh_port),
+                vec![
+                    format!("Confirm {}:{} is running an SSH service.", ssh_host, ssh_port),
+                    "If the host key changed legitimately, remove the old entry from ssh_known_hosts.json and retry.".into(),
+                ],
+            ),
+            "ssh_auth" => (
+                "SSH Authentication Failed".to_string(),
+                format!("SSH authentication failed on {}:{}", ssh_host, ssh_port),
+                vec![
+                    "Verify the SSH username and password (case-sensitive).".into(),
+                    "For private key auth, ensure the key file is readable OpenSSH/PEM and its public key is in ~/.ssh/authorized_keys.".into(),
+                    "For ssh-agent auth, confirm the agent is running (SSH_AUTH_SOCK on macOS/Linux or OpenSSH Authentication Agent service on Windows) and keys are loaded via `ssh-add -l`.".into(),
+                ],
+            ),
+            "ssh_tunnel" => (
+                "SSH Tunnel Forwarding Failed".to_string(),
+                format!("Connected to SSH bastion, but could not forward to {}:{}", host, port),
+                vec![
+                    format!("Verify {}:{} is reachable from the SSH bastion host.", host, port),
+                    "Ensure `AllowTcpForwarding yes` is enabled in /etc/ssh/sshd_config.".into(),
+                    "Check database service status and security group rules for the bastion IP.".into(),
+                ],
+            ),
+            "db_tls" => (
+                "SSL / TLS Handshake Failed".to_string(),
+                format!("Failed to establish SSL/TLS connection to {} ({}:{})", db_label, host, port),
+                vec![
+                    "Check the SSL / TLS mode (disable / prefer / require / verify-ca / verify-full).".into(),
+                    "Verify custom CA root and client mTLS PEM certificate paths are valid and readable.".into(),
+                ],
+            ),
+            "db_auth" => (
+                "Database Authentication Failed".to_string(),
+                format!(
+                    "Invalid {} username or password ({} @ {}:{})",
+                    db_label,
+                    if user.is_empty() { "<empty>" } else { user },
+                    host,
+                    port
+                ),
+                vec![
+                    "Double-check the database username and password (watch for leading/trailing spaces).".into(),
+                    if cfg.kind == DbKind::Redis {
+                        "Redis 6+ ACL requires both username and password; legacy Redis uses password only.".into()
+                    } else {
+                        "If duplicated from another environment, re-enter the target password.".into()
+                    },
+                    "When SSH tunneling is enabled, remember SSH password and database password are separate.".into(),
+                ],
+            ),
+            "db_permission" => (
+                "Access Denied / Insufficient Permissions".to_string(),
+                format!(
+                    "{} ({}:{}) rejected access for user '{}' on database '{}'",
+                    db_label,
+                    host,
+                    port,
+                    if user.is_empty() { "<default>" } else { user },
+                    if db_name.is_empty() { "<default>" } else { db_name }
+                ),
+                vec![
+                    "Check host allowlist (MySQL user host grant / PostgreSQL pg_hba.conf).".into(),
+                    "Verify the account has CONNECT / SELECT privileges on the target database.".into(),
+                    "If the database is inside a private network, connect via SSH tunnel.".into(),
+                ],
+            ),
+            "db_not_found" => (
+                if cfg.kind == DbKind::Sqlite {
+                    "SQLite File Not Found".to_string()
+                } else {
+                    "Database Does Not Exist".to_string()
+                },
+                if cfg.kind == DbKind::Sqlite {
+                    format!("Unable to open SQLite database file '{}'", db_name)
+                } else {
+                    format!("Connected to {}, but database '{}' does not exist", db_label, db_name)
+                },
+                vec![
+                    if cfg.kind == DbKind::Sqlite {
+                        "Verify the file path exists or use `:memory:` for an in-memory database.".into()
+                    } else {
+                        "Verify the database name spelling (PostgreSQL identifiers are case-sensitive).".into()
+                    },
+                    "For MySQL-compatible engines, leave Database empty to pick one in the workbench; for PostgreSQL, test with `postgres`.".into(),
+                ],
+            ),
+            "db_net" => (
+                if via_ssh {
+                    "SSH OK, Database Network Unreachable".to_string()
+                } else {
+                    "Database Network Unreachable".to_string()
+                },
+                if via_ssh {
+                    format!("SSH tunnel connected, but internal {} ({}:{}) is unreachable", db_label, host, port)
+                } else {
+                    format!("Cannot connect to {} server ({}:{})", db_label, host, port)
+                },
+                vec![
+                    if via_ssh {
+                        format!("Confirm {}:{} is reachable from the SSH bastion host.", host, port)
+                    } else {
+                        format!("Check network / VPN connectivity to {}:{} or use an SSH tunnel.", host, port)
+                    },
+                    "Verify hostname/IP, port number, and firewall / security group rules.".into(),
+                ],
+            ),
+            _ => (
+                format!("{} Connection Failed", db_label),
+                if via_ssh {
+                    format!("SSH tunnel succeeded, but {} ({}:{}) returned an error", db_label, host, port)
+                } else {
+                    format!("Error connecting to {} ({}:{})", db_label, host, port)
+                },
+                vec![
+                    "Expand the raw error details below to inspect the exact driver error code.".into(),
+                    "Confirm database version, credentials, and SSL/TLS settings match server requirements.".into(),
+                ],
+            ),
+        };
+
+        ErrorDiagnosis {
+            stage: self.stage,
+            category,
+            summary,
+            suggestions,
+            raw_error: self.raw_error,
+        }
+    }
+
     /// 渲染为简洁的多行文本（用于工作台/同步等纯字符串错误通道）
     pub fn to_user_message(&self) -> String {
         let mut out = format!("[{}] {}：{}", self.stage, self.category, self.summary);
@@ -513,5 +673,13 @@ mod tests {
             diagnose_prefixed_error("[net] TCP 连接超时（5秒）", &mysql, true).stage,
             "ssh_net"
         );
+
+        // 英文诊断本地化
+        let en_diag = diagnose_db_error(&pg, "password authentication failed", false)
+            .localize(Some("en"), &pg, false);
+        assert_eq!(en_diag.stage, "db_auth");
+        assert_eq!(en_diag.category, "Database Authentication Failed");
+        assert!(en_diag.summary.contains("PostgreSQL"));
+        assert!(!en_diag.suggestions.is_empty());
     }
 }

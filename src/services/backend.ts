@@ -222,9 +222,20 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return api.invoke<T>(cmd, args);
 }
 
+export interface LatestReleaseInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  notes: string;
+  publishedAt: string;
+}
+
 export const backend = {
-  // 连通性自检
+  // 连通性自检与版本检查
   greet: () => invoke<GreetResult>("greet", { name: "LazyDBA" }),
+  appVersion: () => invoke<string>("app_version"),
+  appCheckGithubRelease: () => invoke<LatestReleaseInfo>("app_check_github_release"),
 
   // 连接管理（M2）
   connList: () => invoke<ConnectionConfig[]>("conn_list"),
@@ -240,8 +251,10 @@ export const backend = {
   connDisconnect: (id: string) => invoke<void>("conn_disconnect", { id }),
   connExportJson: () => invoke<ConnectionExportFile>("conn_export_json"),
   connImportJson: (json: string) => invoke<number>("conn_import_json", { json }),
-  connTest: (cfg: ConnectionConfig) => invoke<ConnTestResult>("conn_test", { cfg }),
-  sshTest: (cfg: ConnectionConfig) => invoke<ConnTestResult>("conn_ssh_test", { cfg }),
+  connTest: (cfg: ConnectionConfig, locale?: "zh" | "en") =>
+    invoke<ConnTestResult>("conn_test", { cfg, locale }),
+  sshTest: (cfg: ConnectionConfig, locale?: "zh" | "en") =>
+    invoke<ConnTestResult>("conn_ssh_test", { cfg, locale }),
 
   // Schema 浏览
   dbDatabases: (cfg: ConnectionConfig) => invoke<string[]>("db_databases", { cfg }),
