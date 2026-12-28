@@ -24,10 +24,11 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import {
+  acceptCompletion,
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
-  completionKeymap,
+  completionStatus,
   startCompletion,
   type Completion,
   type CompletionContext,
@@ -433,6 +434,15 @@ export default function SqlEditor({
           run: toggleComment,
         },
         {
+          key: "Tab",
+          run: (view) => {
+            // 补全弹窗打开或正在弹出时：Tab 仅采纳补全，彻底阻断落入 indentWithTab 导致整行缩进
+            if (acceptCompletion(view)) return true;
+            if (completionStatus(view.state) !== null) return true;
+            return false;
+          },
+        },
+        {
           key: "Ctrl-Space",
           run: startCompletion,
         },
@@ -460,12 +470,12 @@ export default function SqlEditor({
         autocompletion({
           override: [completionSource],
           activateOnTyping: true,
+          interactionDelay: 0,
           maxRenderedOptions: 30,
         }),
         customKeymap,
         keymap.of([
           ...closeBracketsKeymap,
-          ...completionKeymap,
           ...defaultKeymap,
           ...historyKeymap,
           indentWithTab,
